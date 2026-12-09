@@ -1,0 +1,280 @@
+package com.sightline.app.ai
+
+import kotlin.math.PI
+import kotlin.math.abs
+import kotlin.math.atan2
+import kotlin.math.hypot
+import kotlin.math.max
+import kotlin.math.min
+import kotlin.math.sqrt
+
+data class GeometryFeatures(
+    val bilateralSymmetry: Float = 0f,
+    val horizonStrength: Float = 0f,
+    val horizonY: Float = 0.5f,
+    val diagonalEnergyRatio: Float = 0f,
+    val dominantDiagonalPositive: Boolean = true,
+    val convergingLinesScore: Float = 0f,
+    val estimatedVanishingX: Float = 0.5f,
+    val estimatedVanishingY: Float = 0.382f,
+    val borderFrameContrast: Float = 0f,
+    val saliencyCentroidX: Float = 0.5f,
+    val saliencyCentroidY: Float = 0.5f,
+    val saliencyConcentration: Float = 0f
+)
+
+/**
+ * Pure-Kotlin visual geometry analyzer operating on a downscaled grayscale crop.
+ * Honors an optional boolean exclusion mask so Sightline's own drawn composition lines
+ * never create false-positive horizons, symmetry, or diagonals.
+ */
+object GeometryFeatureExtractor {
+
+    fun extract(
+        luma: ByteArray,
+        width: Int,
+        height: Int,
+        exclusionMask: BooleanArray? = null
+    ): GeometryFeatures {
+        if (width < 16 || height < 16 || luma.size < width * height) {
+            return GeometryFeatures()
+        }
+
+        val hasMask = exclusionMask != null && exclusionMask.size >= width * height
+
+        fun pixel(x: Int, y: Int): Int = luma[y * width + x].toInt() and 0xFF
+        fun isMasked(x: Int, y: Int): Boolean = hasMask && exclusionMask[y * width + x]
+
+        // 1. Bilateral horizontal symmetry (left half vs mirrored right half)
+        var sumDiff = 0.0
+        var sumSqA = 0.0
+        var sumSqB = 0.0
+        var meanA = 0.0
+        var meanB = 0.0
+        var symSamples = 0
+
+        val startY = (height * 0.10f).toInt()
+        val endY = (height * 0.90f).toInt()
+        val halfW = width / 2
+
+        for (y in startY until endY step 2) {
+            for (x in 1 until halfW step 2) {
+                val mx = width - 1 - x
+                if (isMasked(x, y) || isMasked(mx, y)) continue
+                val a = pixel(x, y).toDouble()
+                val b = pixel(mx, y).toDouble()
+                meanA += a
+                meanB += b
+                symSamples++
+            }
+        }
+
+        val bilateralSymmetry = if (symSamples > 16) {
+            meanA /= symSamples
+            meanB /= symSamples
+            var cov = 0.0
+            for (y in startY until endY step 2) {
+                for (x in 1 until halfW step 2) {
+                    val mx = width - 1 - x
+                    if (isMasked(x, y) || isMasked(mx, y)) continue
+                    val da = pixel(x, y) - meanA
+                    val db = pixel(mx, y) - meanB
+                    cov += da * db
+                    sumSqA += da * da
+                    sumSqB += db * db
+                    sumDiff += abs(pixel(x, y) - pixel(mx, y))
+                }
+            }
+            val denom = sqrt(sumSqA * sumSqB)
+            val corr = if (denom > 1e-3) ((cov / denom) + 1.0) * 0.5 else 0.0
+            val l1Sim = (1.0 - (sumDiff / (symSamples * 255.0))).coerceIn(0.0, 1.0)
+            // Blend structural correlation with absolute brightness symmetry
+            (corr * 0.55 + l1Sim * 0.45).toFloat().coerceIn(0f, 1f)
+        } else {
+            0f
+        }
+
+        // 2. Sobel gradient orientation, horizon scan, converging leading lines, & saliency
+        val rowHorizEnergy = FloatArray(height)
+        var totalEdgeEnergy = 0.0
+        var horizEdgeEnergy = 0.0
+        var diagPosEnergy = 0.0 // +45 deg slope (bottom-left to top-right, dx*dy < 0 in screen coords)
+        var diagNegEnergy = 0.0 // -45 deg slope (top-left to bottom-right, dx*dy > 0 in screen coords)
+
+        // Converging perspective: left half rising toward center (+45), right half falling from center (-45)
+        var leftConvergeEnergy = 0.0
+        var rightConvergeEnergy = 0.0
+
+        var salSumW = 0.0
+        var salSumX = 0.0
+        var salSumY = 0.0
+        var salSumX2 = 0.0
+        var salSumY2 = 0.0
+
+        var activePixels = 0
+
+        for (y in 1 until height - 1) {
+            var rowH = 0f
+            for (x in 1 until width - 1) {
+                if (isMasked(x, y) || isMasked(x - 1, y) || isMasked(x + 1, y) ||
+                    isMasked(x, y - 1) || isMasked(x, y + 1)
+                ) {
+                    continue
+                }
+                activePixels++
+
+                val p00 = pixel(x - 1, y - 1)
+                val p10 = pixel(x, y - 1)
+                val p20 = pixel(x + 1, y - 1)
+                val p01 = pixel(x - 1, y)
+                val p21 = pixel(x + 1, y)
+                val p02 = pixel(x - 1, y + 1)
+                val p12 = pixel(x, y + 1)
+                val p22 = pixel(x + 1, y + 1)
+
+                val gx = (-p00 + p20 - 2 * p01 + 2 * p21 - p02 + p22).toDouble()
+                val gy = (-p00 - 2 * p10 - p20 + p02 + 2 * p12 + p22).toDouble()
+                val mag = hypot(gx, gy)
+                if (mag < 24.0) continue
+
+                totalEdgeEnergy += mag
+
+                // Edge orientation angle (tangent direction perpendicular to gradient)
+                // Gradient angle theta in [-pi, pi]
+                val gradAngleDeg = abs(atan2(gy, gx) * 180.0 / PI)
+                // Horizontal edge has vertical gradient (~90 deg)
+                if (gradAngleDeg in 70.0..110.0) {
+                    horizEdgeEnergy += mag
+                    rowH += mag.toFloat()
+                } else if (gradAngleDeg in 22.0..68.0 || gradAngleDeg in 112.0..158.0) {
+                    // Screen coordinates: Y points down.
+                    // Top-left to bottom-right line (\) has gx and gy with opposite signs?
+                    // Line y = x => f(x,y) = g(x - y) => df/dx = +g', df/dy = -g' => gx*gy < 0.
+                    // Bottom-left to top-right line (/) has f(x,y) = g(x + y) => gx*gy > 0.
+                    if (gx * gy > 0) {
+                        diagPosEnergy += mag
+                        if (x < halfW && y > height / 3) leftConvergeEnergy += mag
+                    } else {
+                        diagNegEnergy += mag
+                        if (x >= halfW && y > height / 3) rightConvergeEnergy += mag
+                    }
+                }
+
+                // Saliency weight (emphasize non-border strong edges)
+                val w = mag * mag
+                val nx = x.toDouble() / (width - 1)
+                val ny = y.toDouble() / (height - 1)
+                salSumW += w
+                salSumX += w * nx
+                salSumY += w * ny
+                salSumX2 += w * nx * nx
+                salSumY2 += w * ny * ny
+            }
+            rowHorizEnergy[y] = rowH
+        }
+
+        // 3. Horizon peak in the middle [20%..80%] vertical band
+        val hStart = max(2, (height * 0.20f).toInt())
+        val hEnd = min(height - 3, (height * 0.80f).toInt())
+        var bestRow = height / 2
+        var bestBandSum = 0f
+        for (y in hStart..hEnd) {
+            val band = rowHorizEnergy[y - 1] + rowHorizEnergy[y] + rowHorizEnergy[y + 1]
+            if (band > bestBandSum) {
+                bestBandSum = band
+                bestRow = y
+            }
+        }
+        val maxTheoreticalBand = 3f * width * 320f
+        val horizonStrength = (bestBandSum / max(1f, maxTheoreticalBand * 0.35f)).coerceIn(0f, 1f)
+        val horizonY = bestRow.toFloat() / (height - 1)
+
+        // 4. Diagonal energy & converging perspective score
+        val diagTotal = diagPosEnergy + diagNegEnergy
+        val diagonalEnergyRatio = if (totalEdgeEnergy > 1.0) {
+            (diagTotal / totalEdgeEnergy).toFloat().coerceIn(0f, 1f)
+        } else {
+            0f
+        }
+        val dominantDiagonalPositive = diagPosEnergy >= diagNegEnergy
+
+        val convergingLinesScore = if (totalEdgeEnergy > 1.0) {
+            val pairedMin = min(leftConvergeEnergy, rightConvergeEnergy) * 2.0
+            ((pairedMin / totalEdgeEnergy) * 1.45).toFloat().coerceIn(0f, 1f)
+        } else {
+            0f
+        }
+
+        val estimatedVanishingY = if (horizonStrength > 0.25f) {
+            horizonY.coerceIn(0.20f, 0.65f)
+        } else {
+            0.382f
+        }
+
+        // 5. Border frame-in-frame contrast (outer 14% ring vs inner 60% core)
+        var borderSum = 0.0
+        var borderCount = 0
+        var centerSum = 0.0
+        var centerCount = 0
+        val bx0 = (width * 0.14f).toInt()
+        val bx1 = (width * 0.86f).toInt()
+        val by0 = (height * 0.14f).toInt()
+        val by1 = (height * 0.86f).toInt()
+        for (y in 0 until height step 2) {
+            for (x in 0 until width step 2) {
+                if (isMasked(x, y)) continue
+                val v = pixel(x, y).toDouble()
+                val inCenter = x in bx0..bx1 && y in by0..by1
+                if (inCenter) {
+                    centerSum += v
+                    centerCount++
+                } else {
+                    borderSum += v
+                    borderCount++
+                }
+            }
+        }
+        val borderFrameContrast = if (borderCount > 8 && centerCount > 8) {
+            val bMean = borderSum / borderCount
+            val cMean = centerSum / centerCount
+            // Strong dark outer frame surrounding brighter interior
+            val darkFrame = ((cMean - bMean) / 110.0).coerceIn(0.0, 1.0)
+            if (bMean < 75.0 && cMean > bMean + 25.0) darkFrame.toFloat() else 0f
+        } else {
+            0f
+        }
+
+        // 6. Saliency centroid & spatial concentration
+        val cx: Float
+        val cy: Float
+        val concentration: Float
+        if (salSumW > 1e-3 && activePixels > 0) {
+            cx = (salSumX / salSumW).toFloat().coerceIn(0.05f, 0.95f)
+            cy = (salSumY / salSumW).toFloat().coerceIn(0.05f, 0.95f)
+            val varX = max(0.0, (salSumX2 / salSumW) - cx * cx)
+            val varY = max(0.0, (salSumY2 / salSumW) - cy * cy)
+            val spread = sqrt(varX + varY).toFloat()
+            // Tight subject cluster has low spread (~0.10..0.22); cluttered scene ~0.38+
+            concentration = (1f - (spread / 0.42f)).coerceIn(0f, 1f)
+        } else {
+            cx = 0.5f
+            cy = 0.5f
+            concentration = 0f
+        }
+
+        return GeometryFeatures(
+            bilateralSymmetry = bilateralSymmetry,
+            horizonStrength = horizonStrength,
+            horizonY = horizonY,
+            diagonalEnergyRatio = diagonalEnergyRatio,
+            dominantDiagonalPositive = dominantDiagonalPositive,
+            convergingLinesScore = convergingLinesScore,
+            estimatedVanishingX = 0.5f,
+            estimatedVanishingY = estimatedVanishingY,
+            borderFrameContrast = borderFrameContrast,
+            saliencyCentroidX = cx,
+            saliencyCentroidY = cy,
+            saliencyConcentration = concentration
+        )
+    }
+}

@@ -1,0 +1,11 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="app_name">Sightline</string>
+    <string name="notif_channel_name">Composition Overlay</string>
+    <string name="notif_channel_desc">Keeps Sightline composition guides active over your camera app.</string>
+    <string name="notif_title">Sightline Overlay Active</string>
+    <string name="notif_body_manual">Composition grid active · Tap pill to switch rules</string>
+    <string name="notif_body_ai">Offline AI scene coaching active</string>
+    <string name="notif_action_pause_ai">Pause AI</string>
+    <string name="notif_action_stop">Stop</string>
+</resources>

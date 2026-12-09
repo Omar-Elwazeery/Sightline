@@ -1,0 +1,37 @@
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    android:width="108dp"
+    android:height="108dp"
+    android:viewportWidth="108"
+    android:viewportHeight="108">
+
+    <!-- Viewfinder corner brackets inside safe zone (24..84) -->
+    <path
+        android:pathData="M29,39 L29,29 L39,29 M69,29 L79,29 L79,39 M79,69 L79,79 L69,79 M39,79 L29,79 L29,69"
+        android:strokeColor="#F5B942"
+        android:strokeWidth="3.2"
+        android:strokeLineCap="round"
+        android:strokeLineJoin="round" />
+
+    <!-- Fine Rule-of-Thirds composition lines -->
+    <path
+        android:pathData="M45.67,31 L45.67,77 M62.33,31 L62.33,77 M31,45.67 L77,45.67 M31,62.33 L77,62.33"
+        android:strokeColor="#80E2E8F0"
+        android:strokeWidth="1.35"
+        android:strokeLineCap="round" />
+
+    <!-- Golden Spiral sweep toward upper-right power point -->
+    <path
+        android:pathData="M31,77 C31,48 48,31 77,31 C77,52 67,62.33 56,62.33 C49,62.33 45.67,57 45.67,51 C45.67,47 48.5,45.67 51.5,45.67"
+        android:strokeColor="#FDE68A"
+        android:strokeWidth="2.0"
+        android:strokeLineCap="round" />
+
+    <!-- Emerald power-point lock indicator -->
+    <path
+        android:fillColor="#34D399"
+        android:pathData="M62.33,45.67m-3.6,0a3.6,3.6 0,1 1,7.2 0a3.6,3.6 0,1 1,-7.2 0" />
+    <path
+        android:pathData="M62.33,45.67m-6.2,0a6.2,6.2 0,1 1,12.4 0a6.2,6.2 0,1 1,-12.4 0"
+        android:strokeColor="#9934D399"
+        android:strokeWidth="1.2" />
+</vector>
