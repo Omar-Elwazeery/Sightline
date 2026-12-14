@@ -37,12 +37,12 @@ class ViewfinderResizeOverlayView(
         style = Paint.Style.FILL
     }
     private val borderPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-        color = Color.parseColor("#F5B942")
+        color = Color.parseColor("#F5F5F4")
         style = Paint.Style.STROKE
-        strokeWidth = 2.4f * density
+        strokeWidth = 2.0f * density
     }
     private val handlePaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-        color = Color.parseColor("#F5B942")
+        color = Color.parseColor("#F5F5F4")
         style = Paint.Style.FILL
     }
 
@@ -58,8 +58,8 @@ class ViewfinderResizeOverlayView(
             background = GradientDrawable().apply {
                 shape = GradientDrawable.RECTANGLE
                 cornerRadius = 18f * density
-                setColor(Color.parseColor("#EB0E131D"))
-                setStroke((1f * density).toInt(), Color.parseColor("#55F5B942"))
+                setColor(Color.parseColor("#E80D0D0D"))
+                setStroke((1f * density).toInt(), Color.parseColor("#38FFFFFF"))
             }
             setPadding((10 * density).toInt(), (8 * density).toInt(), (10 * density).toInt(), (8 * density).toInt())
         }
@@ -67,12 +67,12 @@ class ViewfinderResizeOverlayView(
         for (preset in AspectPreset.entries) {
             val btn = TextView(context).apply {
                 text = preset.label
-                setTextColor(Color.WHITE)
+                setTextColor(Color.parseColor("#E5E5E5"))
                 setTextSize(TypedValue.COMPLEX_UNIT_SP, 11.5f)
                 typeface = Typeface.DEFAULT_BOLD
                 background = GradientDrawable().apply {
                     cornerRadius = 10f * density
-                    setColor(Color.parseColor("#1E293B"))
+                    setColor(Color.parseColor("#262626"))
                 }
                 setPadding((10 * density).toInt(), (6 * density).toInt(), (10 * density).toInt(), (6 * density).toInt())
                 setOnClickListener {
@@ -88,12 +88,12 @@ class ViewfinderResizeOverlayView(
 
         val doneBtn = TextView(context).apply {
             text = "Done"
-            setTextColor(Color.parseColor("#0B0F17"))
+            setTextColor(Color.parseColor("#0A0A0A"))
             setTextSize(TypedValue.COMPLEX_UNIT_SP, 11.5f)
             typeface = Typeface.DEFAULT_BOLD
             background = GradientDrawable().apply {
                 cornerRadius = 10f * density
-                setColor(Color.parseColor("#34D399"))
+                setColor(Color.parseColor("#F5F5F4"))
             }
             setPadding((12 * density).toInt(), (6 * density).toInt(), (12 * density).toInt(), (6 * density).toInt())
             setOnClickListener { onDone() }

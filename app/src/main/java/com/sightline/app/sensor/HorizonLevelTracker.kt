@@ -12,12 +12,13 @@ import kotlin.math.hypot
 import kotlin.math.roundToInt
 
 /**
- * Lightweight IMU horizon level tracker supporting both portrait and landscape orientations.
- * Uses TYPE_GRAVITY with TYPE_ACCELEROMETER fallback; zero wake locks.
+ * Lightweight IMU tracker reporting both fine horizon tilt (-45..+45 deg) and physical
+ * cardinal device orientation (0, 90, 180, 270 deg) with hysteresis so portrait-locked
+ * Camera apps automatically rotate Sightline's HUD & pill into landscape.
  */
 class HorizonLevelTracker(
     context: Context,
-    private val onTiltChanged: (Float) -> Unit
+    private val onStateChanged: (tiltDegrees: Float, orientationDegrees: Int) -> Unit
 ) : SensorEventListener {
 
     private val sensorManager =
@@ -29,6 +30,7 @@ class HorizonLevelTracker(
     private var isListening = false
     private var smoothedTilt = 0f
     private var hasSample = false
+    private var currentOrientation = 0
 
     fun start() {
         if (isListening || sensor == null) return
@@ -47,19 +49,25 @@ class HorizonLevelTracker(
         val y = event.values[1]
         val z = event.values[2]
 
-        // Ignore readings when phone is laid nearly flat (e.g., flat-lay tabletop shot),
-        // because roll around Z becomes unstable; report 0 deg level cleanly instead.
+        // Ignore readings when phone is laid nearly flat (e.g., flat-lay tabletop shot)
         val planarMag = hypot(x.toDouble(), y.toDouble()).toFloat()
         val totalMag = hypot(planarMag.toDouble(), z.toDouble()).toFloat()
         if (totalMag < 1f || planarMag / totalMag < 0.30f) {
             smoothedTilt = 0f
-            onTiltChanged(0f)
+            onStateChanged(0f, currentOrientation)
             return
         }
 
-        // Raw roll angle in [-180, 180]; 0 = upright portrait, +-90 = landscape, +-180 = upside down
+        // Raw roll angle in [-180, 180]; 0 = upright portrait, +90 = landscape CCW, -90 = CW
         val rawDeg = (atan2(x.toDouble(), y.toDouble()) * 180.0 / PI).toFloat()
-        // Nearest 90-degree cardinal orientation
+        val normalizedDeg = ((rawDeg % 360f) + 360f) % 360f
+
+        // Hysteresis: switch cardinal orientation only when >62 deg away from current orientation
+        val deltaFromCurrent = angularDiff(normalizedDeg, currentOrientation.toFloat())
+        if (deltaFromCurrent > 62f) {
+            currentOrientation = ((((rawDeg / 90f).roundToInt() * 90) % 360) + 360) % 360
+        }
+
         val nearestCardinal = (rawDeg / 90f).roundToInt() * 90f
         val relativeTilt = (rawDeg - nearestCardinal).coerceIn(-45f, 45f)
 
@@ -70,11 +78,13 @@ class HorizonLevelTracker(
             smoothedTilt + 0.22f * (relativeTilt - smoothedTilt)
         }
 
-        if (abs(smoothedTilt) < 0.15f) {
-            onTiltChanged(0f)
-        } else {
-            onTiltChanged(smoothedTilt)
-        }
+        val outTilt = if (abs(smoothedTilt) < 0.15f) 0f else smoothedTilt
+        onStateChanged(outTilt, currentOrientation)
+    }
+
+    private fun angularDiff(a: Float, b: Float): Float {
+        val d = abs(a - b) % 360f
+        return if (d > 180f) 360f - d else d
     }
 
     override fun onAccuracyChanged(sensor: Sensor?, accuracy: Int) = Unit

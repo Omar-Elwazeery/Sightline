@@ -27,34 +27,44 @@ class CameraRulesTileService : TileService() {
         OverlayStateHolder.init(this)
 
         if (!Settings.canDrawOverlays(this)) {
-            val intent = Intent(this, MainActivity::class.java).apply {
-                addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
-            }
-            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.UPSIDE_DOWN_CAKE) {
-                val pending = PendingIntent.getActivity(
-                    this,
-                    0,
-                    intent,
-                    PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
-                )
-                startActivityAndCollapse(pending)
-            } else {
-                @Suppress("DEPRECATION")
-                startActivityAndCollapse(intent)
-            }
+            openMainActivity()
             return
         }
 
         val running = OverlayStateHolder.state.value.isOverlayRunning
-        val intent = Intent(this, CompositionOverlayService::class.java).apply {
-            action = if (running) {
-                CompositionOverlayService.ACTION_STOP_OVERLAY
-            } else {
-                CompositionOverlayService.ACTION_START_OVERLAY
-            }
+        if (running) {
+            runCatching { CompositionOverlayService.stop(this) }
+            syncTile(false)
+            return
         }
-        ContextCompat.startForegroundService(this, intent)
-        syncTile(!running)
+
+        val intent = Intent(this, CompositionOverlayService::class.java).apply {
+            action = CompositionOverlayService.ACTION_START_OVERLAY
+        }
+        try {
+            ContextCompat.startForegroundService(this, intent)
+            syncTile(true)
+        } catch (_: Exception) {
+            openMainActivity()
+        }
+    }
+
+    private fun openMainActivity() {
+        val intent = Intent(this, MainActivity::class.java).apply {
+            addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+        }
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.UPSIDE_DOWN_CAKE) {
+            val pending = PendingIntent.getActivity(
+                this,
+                0,
+                intent,
+                PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
+            )
+            startActivityAndCollapse(pending)
+        } else {
+            @Suppress("DEPRECATION")
+            startActivityAndCollapse(intent)
+        }
     }
 
     private fun syncTile(overrideActive: Boolean? = null) {
@@ -62,7 +72,7 @@ class CameraRulesTileService : TileService() {
         val active = overrideActive ?: OverlayStateHolder.state.value.isOverlayRunning
         tile.state = if (active) Tile.STATE_ACTIVE else Tile.STATE_INACTIVE
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
-            tile.subtitle = OverlayStateHolder.state.value.activeRule.shortLabel
+            tile.subtitle = OverlayStateHolder.state.value.coachMode.label
         }
         tile.updateTile()
     }

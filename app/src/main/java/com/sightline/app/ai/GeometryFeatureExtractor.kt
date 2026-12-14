@@ -20,7 +20,8 @@ data class GeometryFeatures(
     val borderFrameContrast: Float = 0f,
     val saliencyCentroidX: Float = 0.5f,
     val saliencyCentroidY: Float = 0.5f,
-    val saliencyConcentration: Float = 0f
+    val saliencyConcentration: Float = 0f,
+    val meanLuma: Float = 128f
 )
 
 /**
@@ -98,20 +99,22 @@ object GeometryFeatureExtractor {
         val rowHorizEnergy = FloatArray(height)
         var totalEdgeEnergy = 0.0
         var horizEdgeEnergy = 0.0
-        var diagPosEnergy = 0.0 // +45 deg slope (bottom-left to top-right, dx*dy < 0 in screen coords)
-        var diagNegEnergy = 0.0 // -45 deg slope (top-left to bottom-right, dx*dy > 0 in screen coords)
+        var diagPosEnergy = 0.0 // "/" diagonal (bottom-left to top-right, gx*gy > 0 in screen coords)
+        var diagNegEnergy = 0.0 // "\" diagonal (top-left to bottom-right, gx*gy < 0 in screen coords)
 
         // Converging perspective: left half rising toward center (+45), right half falling from center (-45)
         var leftConvergeEnergy = 0.0
         var rightConvergeEnergy = 0.0
 
         var salSumW = 0.0
-        var salSumX = 0.0
-        var salSumY = 0.0
-        var salSumX2 = 0.0
-        var salSumY2 = 0.0
-
         var activePixels = 0
+
+        val gridCols = 6
+        val gridRows = 8
+        val cellCount = gridCols * gridRows
+        val cellEnergy = DoubleArray(cellCount)
+        val cellSumX = DoubleArray(cellCount)
+        val cellSumY = DoubleArray(cellCount)
 
         for (y in 1 until height - 1) {
             var rowH = 0f
@@ -160,15 +163,22 @@ object GeometryFeatureExtractor {
                     }
                 }
 
-                // Saliency weight (emphasize non-border strong edges)
-                val w = mag * mag
+                // Saliency grid accumulation (ignore outer 8% border chrome, mild center focus)
                 val nx = x.toDouble() / (width - 1)
                 val ny = y.toDouble() / (height - 1)
-                salSumW += w
-                salSumX += w * nx
-                salSumY += w * ny
-                salSumX2 += w * nx * nx
-                salSumY2 += w * ny * ny
+                if (nx in 0.08..0.92 && ny in 0.08..0.92) {
+                    val dxCenter = nx - 0.5
+                    val dyCenter = ny - 0.5
+                    val radialFalloff = (1.0 - (dxCenter * dxCenter + dyCenter * dyCenter) * 1.1).coerceIn(0.35, 1.0)
+                    val w = mag * radialFalloff
+                    val col = (nx * gridCols).toInt().coerceIn(0, gridCols - 1)
+                    val row = (ny * gridRows).toInt().coerceIn(0, gridRows - 1)
+                    val idx = row * gridCols + col
+                    cellEnergy[idx] += w
+                    cellSumX[idx] += w * nx
+                    cellSumY[idx] += w * ny
+                    salSumW += w
+                }
             }
             rowHorizEnergy[y] = rowH
         }
@@ -205,6 +215,15 @@ object GeometryFeatureExtractor {
             0f
         }
 
+        val convergeSum = leftConvergeEnergy + rightConvergeEnergy
+        val estimatedVanishingX = if (convergeSum > 1.0 && convergingLinesScore > 0.15f) {
+            (0.5 + 0.25 * (rightConvergeEnergy - leftConvergeEnergy) / convergeSum)
+                .toFloat()
+                .coerceIn(0.25f, 0.75f)
+        } else {
+            0.5f
+        }
+
         val estimatedVanishingY = if (horizonStrength > 0.25f) {
             horizonY.coerceIn(0.20f, 0.65f)
         } else {
@@ -216,6 +235,8 @@ object GeometryFeatureExtractor {
         var borderCount = 0
         var centerSum = 0.0
         var centerCount = 0
+        var totalLumaSum = 0.0
+        var totalLumaSamples = 0
         val bx0 = (width * 0.14f).toInt()
         val bx1 = (width * 0.86f).toInt()
         val by0 = (height * 0.14f).toInt()
@@ -224,6 +245,8 @@ object GeometryFeatureExtractor {
             for (x in 0 until width step 2) {
                 if (isMasked(x, y)) continue
                 val v = pixel(x, y).toDouble()
+                totalLumaSum += v
+                totalLumaSamples++
                 val inCenter = x in bx0..bx1 && y in by0..by1
                 if (inCenter) {
                     centerSum += v
@@ -234,6 +257,7 @@ object GeometryFeatureExtractor {
                 }
             }
         }
+        val meanLuma = if (totalLumaSamples > 0) (totalLumaSum / totalLumaSamples).toFloat() else 128f
         val borderFrameContrast = if (borderCount > 8 && centerCount > 8) {
             val bMean = borderSum / borderCount
             val cMean = centerSum / centerCount
@@ -244,18 +268,42 @@ object GeometryFeatureExtractor {
             0f
         }
 
-        // 6. Saliency centroid & spatial concentration
+        // 6. Local 6x8 grid-peak saliency centroid & peak-to-mean concentration
         val cx: Float
         val cy: Float
         val concentration: Float
         if (salSumW > 1e-3 && activePixels > 0) {
-            cx = (salSumX / salSumW).toFloat().coerceIn(0.05f, 0.95f)
-            cy = (salSumY / salSumW).toFloat().coerceIn(0.05f, 0.95f)
-            val varX = max(0.0, (salSumX2 / salSumW) - cx * cx)
-            val varY = max(0.0, (salSumY2 / salSumW) - cy * cy)
-            val spread = sqrt(varX + varY).toFloat()
-            // Tight subject cluster has low spread (~0.10..0.22); cluttered scene ~0.38+
-            concentration = (1f - (spread / 0.42f)).coerceIn(0f, 1f)
+            var bestIdx = 0
+            var bestEnergy = -1.0
+            for (i in 0 until cellCount) {
+                if (cellEnergy[i] > bestEnergy) {
+                    bestEnergy = cellEnergy[i]
+                    bestIdx = i
+                }
+            }
+            val bestRowIdx = bestIdx / gridCols
+            val bestColIdx = bestIdx % gridCols
+            var localW = 0.0
+            var localX = 0.0
+            var localY = 0.0
+            for (dr in -1..1) {
+                for (dc in -1..1) {
+                    val rr = bestRowIdx + dr
+                    val cc = bestColIdx + dc
+                    if (rr in 0 until gridRows && cc in 0 until gridCols) {
+                        val idx = rr * gridCols + cc
+                        localW += cellEnergy[idx]
+                        localX += cellSumX[idx]
+                        localY += cellSumY[idx]
+                    }
+                }
+            }
+            cx = if (localW > 1e-3) (localX / localW).toFloat().coerceIn(0.08f, 0.92f) else 0.5f
+            cy = if (localW > 1e-3) (localY / localW).toFloat().coerceIn(0.08f, 0.92f) else 0.5f
+
+            val meanCell = salSumW / cellCount
+            val peakRatio = if (meanCell > 1e-3) bestEnergy / meanCell else 1.0
+            concentration = ((peakRatio - 1.0) / 3.0).toFloat().coerceIn(0f, 1f)
         } else {
             cx = 0.5f
             cy = 0.5f
@@ -269,12 +317,13 @@ object GeometryFeatureExtractor {
             diagonalEnergyRatio = diagonalEnergyRatio,
             dominantDiagonalPositive = dominantDiagonalPositive,
             convergingLinesScore = convergingLinesScore,
-            estimatedVanishingX = 0.5f,
+            estimatedVanishingX = estimatedVanishingX,
             estimatedVanishingY = estimatedVanishingY,
             borderFrameContrast = borderFrameContrast,
             saliencyCentroidX = cx,
             saliencyCentroidY = cy,
-            saliencyConcentration = concentration
+            saliencyConcentration = concentration,
+            meanLuma = meanLuma
         )
     }
 }

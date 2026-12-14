@@ -1,64 +1,65 @@
-# Sightline — Offline Photography Composition Coach
+# Sightline — 100% Offline Photography Coach, Film Darkroom & Pro Cam
 
-**Sightline** is a lightweight, **100% offline** Android photography composition overlay that floats over your phone's stock Camera app (or any camera app) so you keep **100% of your OEM HDR, Night Mode, and multi-lens image quality** while gaining live composition rules, automatic viewfinder alignment, a built-in IMU horizon level, and optional on-device AI scene suggestions.
+**Sightline v2.0.0** is an **entirely offline** Android photography suite styled with a **Leica / Analog Film Editorial** darkroom aesthetic (`#090908` warm obsidian, film-amber `#E8A838`, editorial serif headings, tabular monospace EXIF telemetry, custom uniform-stroke vector icons, and precision 41-tick dial sliders).
 
----
-
-## Why Sightline?
-
-| Competitor Limitation | How Sightline Solves It |
-| :--- | :--- |
-| Dedicated camera apps (Open Camera, Aurea Cam) lose flagship OEM HDR & Night Mode | Floats over your **stock Camera** (`SYSTEM_ALERT_WINDOW`), preserving native ISP processing |
-| Static overlay apps shift off-center when black toolbars/aspect ratios change | **Auto-Fit Viewfinder** detects dark camera chrome bars and snaps guides directly to the active preview (`4:3`, `16:9`, `1:1`, `Full`) |
-| Overlays are lifeless static lines | **Live Alignment Coach** highlights active power points in emerald when your subject locks in, shows directional micro-nudges, and triggers an optional haptic lock tick |
-| Cloud AI requires internet & slows down framing | **100% Offline** — zero `INTERNET` permission in `AndroidManifest.xml`, bundled on-device ML Kit + pure-Kotlin geometry at ~1.1 FPS |
+Sightline floats over your stock OEM Camera so you keep **100% of native Xiaomi / GCam / Pixel HDR, Night Mode, and multi-lens ISP quality** — and pairs it with a unified **OpenGL ES 3.0 Offline Film Lab**, **EXIF-preserving gallery borders**, **offline composition assignments**, and an optional **CameraX Pro Cam**.
 
 ---
 
-## Key Features
+## Strict 100% Offline Privacy
 
-- **7 Curated Composition Rules**:
-  1. **Rule of Thirds** (`3rds`) — classic 3×3 grid with 4 power points
-  2. **Golden Ratio / Phi Grid** (`Phi`) — harmonic `1 : 0.618 : 1` proportions
-  3. **Golden Spiral** (`Spiral`) — Fibonacci curve rotatable & flippable across all 8 orientations
-  4. **Center Symmetry** (`Sym`) — vertical/horizontal axes + live bilateral symmetry `%` badge
-  5. **Dynamic Triangles** (`Tri`) — aspect-accurate main diagonal & perpendicular altitudes (flippable)
-  6. **Leading Lines** (`Lines`) — horizon + radial perspective rays anchored to detected vanishing point
-  7. **Frame in Frame** (`Frame`) — inner golden border + eye-line headroom guide
-- **Built-In Live IMU Horizon Level**: Razor-thin center indicator using gravity/accelerometer sensors that snaps emerald within `±1.2°` (works even with AI Suggest turned OFF).
-- **Floating Collapsible Control Pill**: Edge-docking translucent pill that collapses to a minimal handle while framing and expands to switch rules, flip/rotate, cycle colors, adjust opacity, resize frame bounds, or toggle AI Suggest.
-- **Quick Settings Tile**: Pull down Quick Settings inside your stock Camera app and toggle Sightline on/off in 1 tap.
-- **Strict Offline Privacy**: No `INTERNET` permission, no analytics, no ads, no cloud calls.
+- **Zero network permissions:** `android.permission.INTERNET` and `android.permission.ACCESS_NETWORK_STATE` are explicitly stripped via `tools:node="remove"` in [AndroidManifest.xml](app/src/main/AndroidManifest.xml) and automatically verified in CI on every release build.
+- No cloud proxy, no accounts, no telemetry, no analytics SDKs, and no Play Services model downloads — everything runs on-device in Airplane Mode.
 
 ---
 
-## Build & Install
+## What’s New in v2.0.0
 
-### Requirements
-- Android Studio / JDK 17–25 (tested with OpenJDK 25 + Gradle 9.4.1 + AGP 9.2.1)
-- Android SDK Platform 36 (`minSdk 26` / Android 8.0+)
+### 1. Next-Level Overlay Camera Coach
+- **60 Hz Gyro + ~2.2 FPS ZNCC Hybrid Tracking:** Smooth gyroscope inertial prediction fused with RGB + ZNCC visual anchors (`HybridSubjectPredictor` + `GyroMotionTracker`) that smoothly follows moving subjects over any stock camera app.
+- **Whole-Frame `Hunt` Mode:** Evaluates a `5×7` scene grid (faces, objects, contrast pop, chromatic saliency, and vanishing-point proximity) to lock onto the strongest composition and guide zoom + framing.
+- **`ManualFrame` (`Box`-to-Guide):** Draggable, pinch/corner-resizable yellow `#FFD60A` target box inside the active viewfinder bounds with optical zoom suggestions.
+- **Offline 33-Joint Body-Pose Coach:** Bundled on-device ML Kit Pose Detection (`18.0.0-beta5`) driving 12 vector pose silhouettes with torso-scale-invariant limb-angle scoring (real-time green/amber limb feedback).
+- **6 Shooting Modes & HUD Utilities:** `Auto`, `Portrait`, `Landscape` (`±1.5°` spirit horizon level), `Center`, `Object`, and `Pose`, controlled from a draggable 2-row **warm-obsidian HUD capsule** (`Hunt`, `Box`, `Next Pose`, `Lab`, `Grid`, `Frame`, `Pause`) plus a **Quick Settings Tile**.
 
-### Build from CLI (PowerShell)
+### 2. Offline Darkroom (Visual Film Lab & Borders)
+- **Visual Contact-Sheet Gallery:** 2-column grid rendering live LUT-graded thumbnails, stock film codes, active borders, and non-destructive JSON recipe persistence (`filesDir/recipes/`). Supports picking from Gallery or sharing (`ACTION_SEND` `image/*`) straight from your camera/gallery.
+- **Unified OpenGL ES 3.0 Develop + Optical FX Pipeline (`GlLabRenderer`):**
+  - **16 Built-In `33×33×33` Film Looks + `.cube` Import:** `Original` (`RAW`), `Daylight 400` (`D400`), `Warm Gold` (`G200`), `Tungsten` (`800T`), `Soft Pastel` (`P160`), `Editorial` (`ED01`), `Crisp Clean` (`CLN`), `Dusk` (`DSK`), `Cine 500` (`C500`), `Honey` (`HNY`), `Sienna` (`SNA`), `Archive '74` (`A74`), `Chrome 100` (`E100`), `Bleach` (`BLC`), `Mono 400` (`M400`), and `Bright Mono` (`HP5`) — rendered as live photo swatches in the editor, plus custom Adobe `.cube` LUT import.
+  - **Precision Develop Controls:** 41-tick `PrecisionDialSlider` rulers (with double-tap reset) for Exposure, Contrast, Highlights, Shadows, Whites, Blacks, Temp, Tint, Vibrance, Saturation, and an 8-band **HSL Color Mixer**.
+  - **4-Channel Monotonic Tone Curves:** Fritsch-Carlson cubic Hermite spline editor across `RGB`, `R`, `G`, and `B`.
+  - **9 Optical & Analog FX:** Film Grain, Grain Size, Halation, Highlight Bloom, 35mm Back-Door **Light Leak**, Procedural **Dust & Scratches**, Directional **Motion Blur**, Chromatic Aberration, and Vignette.
+- **10 EXIF-Preserving Borders & Share Cards:** `None`, `White`, `Black`, `Paper` (rag fibers + deckled edge), `Mat` (museum bevel frame), `Specs` (serif model header + red dot divider + monospace EXIF telemetry), `Instant`, `Film`, `Negative` (horizontal 35mm sprockets & amber frame rebate), and `Date` (authentic glowing **7-segment LED matrix** date stamp) — with full EXIF metadata preservation and **"See vs. Take"** before/after comparison export.
+
+### 3. Composition Assignments
+- **10 Offline Field Studies:** Guided framing assignments (*Doorway Frame*, *Leading Lines*, *High-Contrast Shadow*, *Symmetry Reflection*, *Negative Space*, *Diagonal Stairs*, *Architecture Corner*, *Scale & Hand*, *Repetition Row*, *Subject in Scene*) tracked with a 10-frame progress strip and evaluated offline inside the Coach.
+
+### 4. Built-In Pro Rangefinder Cam (`Pro Cam`)
+- Runtime-gated optional `CAMERA` permission (Coach overlay and Darkroom work without it).
+- True **`3:4` WYSIWYG aspect-locked** OpenGL ES 3.0 live 3D LUT preview (`uCropScale` center-crop transform + unified `4:3` CameraX streams + upright `ImageAnalysis` rotation).
+- Multi-lens **optical zoom stops**, collapsible EV dial slider, `HDR` / `RAW` capability badges, tap-to-focus, `Hunt` (toggleable `Exit` / `1×` zoom reset), `Box`, `Pose`, Leica-style double-ring shutter button, and 1-tap Darkroom handoff.
+
+---
+
+## Automated GitHub Releases (`.github/workflows/release-apk.yml`)
+
+Pushing a version tag (`v*`, e.g., `v2.0.0`) or triggering **Actions → Build & Release Android APK** automatically:
+1. Runs `./gradlew testDebugUnitTest assembleRelease --no-daemon`.
+2. Verifies zero network permissions in the merged release manifest.
+3. Packages `arm64-v8a`, `armeabi-v7a`, `x86_64`, and `universal` release APKs plus `SHA256SUMS.txt`.
+4. Uploads artifacts and creates/updates the **GitHub Release** with all APKs attached.
+
+> **Optional Release Signing Secrets:** Add `KEYSTORE_BASE64`, `KEYSTORE_PASSWORD`, `KEY_ALIAS`, and `KEY_PASSWORD` in *Settings → Secrets and variables → Actions* to sign CI releases with your own keystore; otherwise CI automatically uses the debug-signed release fallback so APKs remain directly installable.
+
+---
+
+## Build & Install Locally (PowerShell)
+
 ```powershell
 $env:JAVA_HOME = "C:\Program Files\Android\Android Studio\jbr"
 $env:ANDROID_HOME = "$env:LOCALAPPDATA\Android\Sdk"
-.\gradlew.bat testDebugUnitTest assembleDebug assembleRelease
-```
+.\gradlew.bat testDebugUnitTest assembleDebug assembleRelease --no-daemon
 
-### Install on Device
-```powershell
-# Recommended for modern 64-bit Android phones (smallest size):
+# Install onto a connected 64-bit Android phone:
 adb install -r app\build\outputs\apk\debug\app-arm64-v8a-debug.apk
-
-# Or universal APK (works across all ABIs):
-adb install -r app\build\outputs\apk\debug\app-universal-debug.apk
 ```
-
----
-
-## Quick Test Checklist
-
-1. Open **Sightline** and grant **Display over other apps** (plus **Notifications** on Android 13+).
-2. Tap **Start & Open Camera** (or add the **Sightline** Quick Settings tile).
-3. Drag the floating pill to any screen edge; tap to collapse/expand, switch rules, cycle colors, or tap **Frame** to drag top/bottom viewfinder handles.
-4. *(Offline AI Check)* Turn on **Airplane Mode**, tap **AI Off → AI On** on the pill, accept the one-tap screen-capture prompt, and point your camera at a face, a symmetrical doorway, angled stairs, or a close-up flower to see live offline rule suggestions and emerald power-point lock feedback.

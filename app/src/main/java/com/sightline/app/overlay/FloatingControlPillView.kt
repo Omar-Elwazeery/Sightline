@@ -5,374 +5,414 @@ import android.content.Context
 import android.graphics.Color
 import android.graphics.Typeface
 import android.graphics.drawable.GradientDrawable
+import android.text.TextUtils
 import android.util.TypedValue
 import android.view.Gravity
 import android.view.MotionEvent
 import android.view.View
-import android.widget.FrameLayout
-import android.widget.HorizontalScrollView
 import android.widget.LinearLayout
-import android.widget.SeekBar
 import android.widget.TextView
-import com.sightline.app.domain.CompositionRule
+import com.sightline.app.domain.CoachMode
+import com.sightline.app.domain.CoachStatus
 import com.sightline.app.domain.OverlayState
 import kotlin.math.abs
 
 /**
- * Ultra-lightweight pure-View draggable & collapsible floating control pill.
- * Avoids embedding ComposeView inside the background service so live RAM stays minimal.
+ * Leica-editorial floating coaching capsule & compact 2-row utility drawer:
+ * - Warm obsidian background with hairline ivory/amber/green perimeter states.
+ * - Pre-allocates drawables and caches a PillRenderSnapshot for zero allocation during IMU updates.
  */
 @SuppressLint("ClickableViewAccessibility")
 class FloatingControlPillView(
     context: Context,
-    initiallyCollapsed: Boolean,
-    private val onSelectRule: (CompositionRule) -> Unit,
-    private val onCycleTransform: () -> Unit,
-    private val onCycleColor: () -> Unit,
-    private val onOpacityChanged: (Float) -> Unit,
+    private val onSelectMode: (CoachMode) -> Unit,
     private val onToggleAi: () -> Unit,
-    private val onApplySuggestion: () -> Unit,
+    private val onToggleSubjectPick: () -> Unit,
+    private val onClearSubjectPin: () -> Unit,
+    private val onToggleGuides: () -> Unit,
     private val onToggleResize: () -> Unit,
-    private val onToggleAutoFit: () -> Unit,
-    private val onToggleHorizonLevel: () -> Unit,
-    private val onToggleHaptic: () -> Unit,
-    private val onCollapsedChanged: (Boolean) -> Unit,
+    private val onTriggerHunt: () -> Unit = {},
+    private val onToggleManualFrame: () -> Unit = {},
+    private val onCyclePose: () -> Unit = {},
+    private val onOpenLab: () -> Unit = {},
     private val onCloseOverlay: () -> Unit,
     private val onDragDelta: (dx: Int, dy: Int) -> Unit,
     private val onDragFinished: () -> Unit
-) : FrameLayout(context) {
+) : LinearLayout(context) {
+
+    private data class PillRenderSnapshot(
+        val aiSuggestEnabled: Boolean,
+        val isSubjectPickMode: Boolean,
+        val coachStatus: CoachStatus,
+        val headline: String,
+        val modeTag: String,
+        val isSubjectPinned: Boolean,
+        val coachMode: CoachMode,
+        val showGuideLines: Boolean,
+        val isResizeMode: Boolean,
+        val isManualFrameMode: Boolean,
+        val hasActiveManualFrame: Boolean,
+        val activePoseId: String?
+    )
 
     private val density = resources.displayMetrics.density
-    private var isCollapsed = initiallyCollapsed
+    private var drawerOpen = false
+    private var lastAiEnabled = false
+    private var lastPinned = false
+    private var lastSnapshot: PillRenderSnapshot? = null
 
-    private val collapsedContainer: LinearLayout
-    private val collapsedRuleText: TextView
-    private val collapsedStatusDot: View
+    private val mainCapsuleDrawable = pillDrawable(COLOR_OBSIDIAN_GLASS, COLOR_BORDER_IDLE, 22f)
+    private val statusDotDrawable = circleDrawable(COLOR_ASH)
+    private val pickButtonDrawable = pillDrawable(COLOR_CHIP_DARK, Color.TRANSPARENT, 14f)
+    private val modeChipDrawable = pillDrawable(COLOR_CHIP_DARK, Color.TRANSPARENT, 14f)
+    private val gridToggleDrawable = pillDrawable(COLOR_CHIP_DARKER, Color.TRANSPARENT, 11f)
+    private val frameToggleDrawable = pillDrawable(COLOR_CHIP_DARKER, Color.TRANSPARENT, 11f)
+    private val huntDrawable = pillDrawable(COLOR_CHIP_DARKER, Color.TRANSPARENT, 11f)
+    private val boxDrawable = pillDrawable(COLOR_CHIP_DARKER, Color.TRANSPARENT, 11f)
+    private val poseCycleDrawable = pillDrawable(COLOR_CHIP_DARKER, Color.TRANSPARENT, 11f)
+    private val labDrawable = pillDrawable(COLOR_CHIP_DARKER, Color.TRANSPARENT, 11f)
+    private val pauseAiDrawable = pillDrawable(COLOR_CHIP_DARKER, Color.TRANSPARENT, 11f)
+    private val modeButtonDrawables = mutableMapOf<CoachMode, GradientDrawable>()
 
-    private val expandedContainer: LinearLayout
-    private val ruleChipViews = mutableMapOf<CompositionRule, TextView>()
-    private val aiButton: TextView
-    private val flipButton: TextView
-    private val frameButton: TextView
-    private val autoFitButton: TextView
-    private val levelButton: TextView
-    private val colorDotButton: TextView
-    private val hapticButton: TextView
-    private val opacitySeekBar: SeekBar
-    private val opacityPercentText: TextView
-    private val suggestionRow: LinearLayout
-    private val suggestionText: TextView
-    private val suggestionApplyBtn: TextView
+    private val mainCapsule: LinearLayout
+    private val statusDot: View
+    private val headlineText: TextView
+    private val pickButton: TextView
+    private val modeChip: TextView
+    private val closeButton: TextView
+
+    private val modeDrawer: LinearLayout
+    private val modeButtons = mutableMapOf<CoachMode, TextView>()
+    private val gridToggleChip: TextView
+    private val frameToggleChip: TextView
+    private val huntChip: TextView
+    private val boxChip: TextView
+    private val poseCycleChip: TextView
+    private val labChip: TextView
 
     init {
-        // 1. Collapsed edge handle
-        collapsedContainer = LinearLayout(context).apply {
-            orientation = LinearLayout.VERTICAL
-            gravity = Gravity.CENTER
-            background = pillDrawable(Color.parseColor("#E6101520"), Color.parseColor("#66F5B942"), 20f)
-            setPadding(dp(8), dp(8), dp(8), dp(8))
-            minimumWidth = dp(42)
-            minimumHeight = dp(52)
-        }
-        collapsedStatusDot = View(context).apply {
-            background = circleDrawable(Color.parseColor("#64748B"))
-        }
-        collapsedRuleText = TextView(context).apply {
-            setTextColor(Color.WHITE)
-            setTextSize(TypedValue.COMPLEX_UNIT_SP, 11f)
-            typeface = Typeface.DEFAULT_BOLD
-            gravity = Gravity.CENTER
-            text = "3rds"
-        }
-        collapsedContainer.addView(collapsedStatusDot, LinearLayout.LayoutParams(dp(7), dp(7)).apply {
-            bottomMargin = dp(4)
-        })
-        collapsedContainer.addView(collapsedRuleText)
-        attachDragAndTapListener(collapsedContainer) {
-            setCollapsed(false)
-        }
+        orientation = VERTICAL
+        gravity = Gravity.CENTER_HORIZONTAL
 
-        // 2. Expanded panel
-        expandedContainer = LinearLayout(context).apply {
-            orientation = LinearLayout.VERTICAL
-            background = pillDrawable(Color.parseColor("#EB0E131D"), Color.parseColor("#47FFFFFF"), 18f)
-            setPadding(dp(12), dp(10), dp(12), dp(10))
-        }
-
-        // Header (drag handle + Collapse + Close)
-        val headerRow = LinearLayout(context).apply {
-            orientation = LinearLayout.HORIZONTAL
+        // 1. Single-line top coaching capsule
+        mainCapsule = LinearLayout(context).apply {
+            orientation = HORIZONTAL
             gravity = Gravity.CENTER_VERTICAL
+            background = mainCapsuleDrawable
+            setPadding(dp(12), dp(7), dp(9), dp(7))
         }
-        val titleView = TextView(context).apply {
-            text = "Sightline"
-            setTextColor(Color.parseColor("#F5B942"))
+
+        statusDot = View(context).apply {
+            background = statusDotDrawable
+        }
+
+        headlineText = TextView(context).apply {
+            text = "Point at subject"
+            setTextColor(COLOR_IVORY)
             setTextSize(TypedValue.COMPLEX_UNIT_SP, 12.5f)
+            typeface = Typeface.create("sans-serif-medium", Typeface.NORMAL)
+            isSingleLine = true
+            maxWidth = dp(162)
+            ellipsize = TextUtils.TruncateAt.END
+        }
+
+        pickButton = TextView(context).apply {
+            text = "◎"
+            setTextColor(COLOR_STONE)
+            setTextSize(TypedValue.COMPLEX_UNIT_SP, 12f)
             typeface = Typeface.DEFAULT_BOLD
-        }
-        val collapseBtn = makeHeaderIconBtn("—") { setCollapsed(true) }
-        val closeBtn = makeHeaderIconBtn("✕") { onCloseOverlay() }
-
-        headerRow.addView(titleView, LinearLayout.LayoutParams(0, LayoutParams.WRAP_CONTENT, 1f))
-        headerRow.addView(collapseBtn, LinearLayout.LayoutParams(dp(28), dp(26)).apply { marginEnd = dp(4) })
-        headerRow.addView(closeBtn, LinearLayout.LayoutParams(dp(28), dp(26)))
-        attachDragOnlyListener(headerRow)
-        expandedContainer.addView(headerRow, LinearLayout.LayoutParams(dp(236), LayoutParams.WRAP_CONTENT).apply {
-            bottomMargin = dp(8)
-        })
-
-        // Scrollable 7-rule selector row
-        val ruleScroll = HorizontalScrollView(context).apply {
-            isHorizontalScrollBarEnabled = false
-        }
-        val ruleRow = LinearLayout(context).apply {
-            orientation = LinearLayout.HORIZONTAL
-        }
-        for (rule in CompositionRule.entries) {
-            val chip = TextView(context).apply {
-                text = rule.shortLabel
-                setTextSize(TypedValue.COMPLEX_UNIT_SP, 11.5f)
-                typeface = Typeface.DEFAULT_BOLD
-                setPadding(dp(9), dp(5), dp(9), dp(5))
-                setOnClickListener { onSelectRule(rule) }
+            isSingleLine = true
+            gravity = Gravity.CENTER
+            background = pickButtonDrawable
+            setPadding(dp(8), dp(3), dp(8), dp(3))
+            setOnClickListener {
+                if (lastPinned) onClearSubjectPin() else onToggleSubjectPick()
             }
-            ruleChipViews[rule] = chip
-            ruleRow.addView(chip, LinearLayout.LayoutParams(LayoutParams.WRAP_CONTENT, LayoutParams.WRAP_CONTENT).apply {
-                marginEnd = dp(5)
-            })
         }
-        ruleScroll.addView(ruleRow)
-        expandedContainer.addView(ruleScroll, LinearLayout.LayoutParams(dp(236), LayoutParams.WRAP_CONTENT).apply {
-            bottomMargin = dp(8)
-        })
 
-        // Primary quick actions row 1: AI Suggest, Flip, Frame, Color
-        val actionRow1 = LinearLayout(context).apply {
-            orientation = LinearLayout.HORIZONTAL
-        }
-        aiButton = makeActionChip("AI Off") { onToggleAi() }
-        flipButton = makeActionChip("Flip") { onCycleTransform() }
-        frameButton = makeActionChip("Frame") { onToggleResize() }
-        colorDotButton = makeActionChip("Color") { onCycleColor() }
-
-        actionRow1.addView(aiButton, LinearLayout.LayoutParams(0, LayoutParams.WRAP_CONTENT, 1.25f).apply { marginEnd = dp(4) })
-        actionRow1.addView(flipButton, LinearLayout.LayoutParams(0, LayoutParams.WRAP_CONTENT, 0.9f).apply { marginEnd = dp(4) })
-        actionRow1.addView(frameButton, LinearLayout.LayoutParams(0, LayoutParams.WRAP_CONTENT, 1f).apply { marginEnd = dp(4) })
-        actionRow1.addView(colorDotButton, LinearLayout.LayoutParams(0, LayoutParams.WRAP_CONTENT, 1f))
-        expandedContainer.addView(actionRow1, LinearLayout.LayoutParams(dp(236), LayoutParams.WRAP_CONTENT).apply {
-            bottomMargin = dp(5)
-        })
-
-        // Secondary quick actions row 2: Auto-Fit, Level, Haptic
-        val actionRow2 = LinearLayout(context).apply {
-            orientation = LinearLayout.HORIZONTAL
-        }
-        autoFitButton = makeActionChip("AutoFit") { onToggleAutoFit() }
-        levelButton = makeActionChip("Level") { onToggleHorizonLevel() }
-        hapticButton = makeActionChip("Haptic") { onToggleHaptic() }
-
-        actionRow2.addView(autoFitButton, LinearLayout.LayoutParams(0, LayoutParams.WRAP_CONTENT, 1f).apply { marginEnd = dp(4) })
-        actionRow2.addView(levelButton, LinearLayout.LayoutParams(0, LayoutParams.WRAP_CONTENT, 1f).apply { marginEnd = dp(4) })
-        actionRow2.addView(hapticButton, LinearLayout.LayoutParams(0, LayoutParams.WRAP_CONTENT, 1f))
-        expandedContainer.addView(actionRow2, LinearLayout.LayoutParams(dp(236), LayoutParams.WRAP_CONTENT).apply {
-            bottomMargin = dp(8)
-        })
-
-        // Opacity slider row
-        val opacityRow = LinearLayout(context).apply {
-            orientation = LinearLayout.HORIZONTAL
-            gravity = Gravity.CENTER_VERTICAL
-        }
-        val opLabel = TextView(context).apply {
-            text = "Opacity"
-            setTextColor(Color.parseColor("#94A3B8"))
-            setTextSize(TypedValue.COMPLEX_UNIT_SP, 10.5f)
-        }
-        opacitySeekBar = SeekBar(context).apply {
-            max = 85
-            progress = 55
-            setOnSeekBarChangeListener(object : SeekBar.OnSeekBarChangeListener {
-                override fun onProgressChanged(sb: SeekBar?, progress: Int, fromUser: Boolean) {
-                    if (fromUser) {
-                        val value = (progress + 15) / 100f
-                        opacityPercentText.text = "${progress + 15}%"
-                        onOpacityChanged(value)
-                    }
+        modeChip = TextView(context).apply {
+            text = "Auto ▾"
+            setTextColor(COLOR_IVORY)
+            setTextSize(TypedValue.COMPLEX_UNIT_SP, 11.5f)
+            typeface = Typeface.DEFAULT_BOLD
+            isSingleLine = true
+            background = modeChipDrawable
+            setPadding(dp(8), dp(4), dp(8), dp(4))
+            setOnClickListener {
+                if (!lastAiEnabled) {
+                    onToggleAi()
+                } else {
+                    drawerOpen = !drawerOpen
+                    modeDrawer.visibility = if (drawerOpen) View.VISIBLE else View.GONE
                 }
-                override fun onStartTrackingTouch(sb: SeekBar?) = Unit
-                override fun onStopTrackingTouch(sb: SeekBar?) = Unit
-            })
+            }
         }
-        opacityPercentText = TextView(context).apply {
-            text = "70%"
-            setTextColor(Color.WHITE)
-            setTextSize(TypedValue.COMPLEX_UNIT_SP, 10.5f)
-            gravity = Gravity.END
-        }
-        opacityRow.addView(opLabel)
-        opacityRow.addView(opacitySeekBar, LinearLayout.LayoutParams(0, LayoutParams.WRAP_CONTENT, 1f))
-        opacityRow.addView(opacityPercentText, LinearLayout.LayoutParams(dp(34), LayoutParams.WRAP_CONTENT))
-        expandedContainer.addView(opacityRow, LinearLayout.LayoutParams(dp(236), LayoutParams.WRAP_CONTENT))
 
-        // Live AI suggestion banner (visible only when AI Suggest is ON and suggestion present)
-        suggestionRow = LinearLayout(context).apply {
-            orientation = LinearLayout.HORIZONTAL
-            gravity = Gravity.CENTER_VERTICAL
-            background = pillDrawable(Color.parseColor("#2934D399"), Color.parseColor("#6634D399"), 10f)
-            setPadding(dp(8), dp(6), dp(8), dp(6))
+        closeButton = TextView(context).apply {
+            text = "✕"
+            setTextColor(COLOR_STONE)
+            setTextSize(TypedValue.COMPLEX_UNIT_SP, 12f)
+            isSingleLine = true
+            gravity = Gravity.CENTER
+            setPadding(dp(6), dp(2), dp(4), dp(2))
+            setOnClickListener { onCloseOverlay() }
+        }
+
+        mainCapsule.addView(statusDot, LayoutParams(dp(8), dp(8)).apply { marginEnd = dp(8) })
+        mainCapsule.addView(headlineText, LayoutParams(LayoutParams.WRAP_CONTENT, LayoutParams.WRAP_CONTENT).apply {
+            marginEnd = dp(8)
+        })
+        mainCapsule.addView(pickButton, LayoutParams(LayoutParams.WRAP_CONTENT, LayoutParams.WRAP_CONTENT).apply {
+            marginEnd = dp(5)
+        })
+        mainCapsule.addView(modeChip, LayoutParams(LayoutParams.WRAP_CONTENT, LayoutParams.WRAP_CONTENT).apply {
+            marginEnd = dp(4)
+        })
+        mainCapsule.addView(closeButton, LayoutParams(LayoutParams.WRAP_CONTENT, LayoutParams.WRAP_CONTENT))
+        attachDragListener(mainCapsule)
+
+        // 2. Concise darkroom drawer (modes + 2 clean utility rows so chips never clip)
+        modeDrawer = LinearLayout(context).apply {
+            orientation = VERTICAL
+            gravity = Gravity.CENTER_HORIZONTAL
+            background = pillDrawable(COLOR_OBSIDIAN_GLASS, COLOR_BORDER_IDLE, 18f)
+            setPadding(dp(10), dp(8), dp(10), dp(8))
             visibility = View.GONE
         }
-        suggestionText = TextView(context).apply {
-            setTextColor(Color.parseColor("#D1FAE5"))
-            setTextSize(TypedValue.COMPLEX_UNIT_SP, 10.5f)
-            maxLines = 2
-        }
-        suggestionApplyBtn = TextView(context).apply {
-            text = "Apply"
-            setTextColor(Color.parseColor("#0B0F17"))
-            setTextSize(TypedValue.COMPLEX_UNIT_SP, 10.5f)
-            typeface = Typeface.DEFAULT_BOLD
-            background = pillDrawable(Color.parseColor("#34D399"), Color.TRANSPARENT, 8f)
-            setPadding(dp(8), dp(4), dp(8), dp(4))
-            setOnClickListener { onApplySuggestion() }
-        }
-        suggestionRow.addView(suggestionText, LinearLayout.LayoutParams(0, LayoutParams.WRAP_CONTENT, 1f).apply {
-            marginEnd = dp(6)
-        })
-        suggestionRow.addView(suggestionApplyBtn)
-        expandedContainer.addView(suggestionRow, LinearLayout.LayoutParams(dp(236), LayoutParams.WRAP_CONTENT).apply {
-            topMargin = dp(7)
-        })
 
-        addView(collapsedContainer)
-        addView(expandedContainer)
-        applyCollapsedVisibility()
+        val modesRow = LinearLayout(context).apply {
+            orientation = HORIZONTAL
+            gravity = Gravity.CENTER
+        }
+        for (mode in CoachMode.entries) {
+            val bg = pillDrawable(COLOR_CHIP_DARKER, Color.TRANSPARENT, 11f)
+            modeButtonDrawables[mode] = bg
+            val btn = TextView(context).apply {
+                text = mode.label
+                setTextSize(TypedValue.COMPLEX_UNIT_SP, 11f)
+                typeface = Typeface.DEFAULT_BOLD
+                background = bg
+                setPadding(dp(8), dp(5), dp(8), dp(5))
+                setOnClickListener {
+                    onSelectMode(mode)
+                    drawerOpen = false
+                    modeDrawer.visibility = View.GONE
+                }
+            }
+            modeButtons[mode] = btn
+            modesRow.addView(btn, LayoutParams(LayoutParams.WRAP_CONTENT, LayoutParams.WRAP_CONTENT).apply {
+                marginEnd = dp(4)
+            })
+        }
+
+        val actionsRowA = LinearLayout(context).apply {
+            orientation = HORIZONTAL
+            gravity = Gravity.CENTER
+        }
+        val actionsRowB = LinearLayout(context).apply {
+            orientation = HORIZONTAL
+            gravity = Gravity.CENTER
+        }
+
+        huntChip = makeUtilChip("⌖ Hunt", huntDrawable) {
+            drawerOpen = false
+            modeDrawer.visibility = View.GONE
+            onTriggerHunt()
+        }
+        boxChip = makeUtilChip("▢ Box", boxDrawable) {
+            drawerOpen = false
+            modeDrawer.visibility = View.GONE
+            onToggleManualFrame()
+        }
+        poseCycleChip = makeUtilChip("⚲ Next Pose", poseCycleDrawable) {
+            onCyclePose()
+        }
+        gridToggleChip = makeUtilChip("⊞ Grid", gridToggleDrawable) { onToggleGuides() }
+        frameToggleChip = makeUtilChip("◫ Frame", frameToggleDrawable) {
+            drawerOpen = false
+            modeDrawer.visibility = View.GONE
+            onToggleResize()
+        }
+        labChip = makeUtilChip("◈ Lab", labDrawable) {
+            drawerOpen = false
+            modeDrawer.visibility = View.GONE
+            onOpenLab()
+        }
+        val pauseAiChip = makeUtilChip("❚❚ Pause", pauseAiDrawable) {
+            drawerOpen = false
+            modeDrawer.visibility = View.GONE
+            onToggleAi()
+        }.apply {
+            setTextColor(COLOR_STONE)
+        }
+
+        actionsRowA.addView(huntChip, LayoutParams(LayoutParams.WRAP_CONTENT, LayoutParams.WRAP_CONTENT).apply { marginEnd = dp(6) })
+        actionsRowA.addView(boxChip, LayoutParams(LayoutParams.WRAP_CONTENT, LayoutParams.WRAP_CONTENT).apply { marginEnd = dp(6) })
+        actionsRowA.addView(poseCycleChip, LayoutParams(LayoutParams.WRAP_CONTENT, LayoutParams.WRAP_CONTENT).apply { marginEnd = dp(6) })
+        actionsRowA.addView(labChip)
+
+        actionsRowB.addView(gridToggleChip, LayoutParams(LayoutParams.WRAP_CONTENT, LayoutParams.WRAP_CONTENT).apply { marginEnd = dp(6) })
+        actionsRowB.addView(frameToggleChip, LayoutParams(LayoutParams.WRAP_CONTENT, LayoutParams.WRAP_CONTENT).apply { marginEnd = dp(6) })
+        actionsRowB.addView(pauseAiChip)
+
+        modeDrawer.addView(modesRow, LayoutParams(LayoutParams.WRAP_CONTENT, LayoutParams.WRAP_CONTENT).apply {
+            bottomMargin = dp(7)
+        })
+        modeDrawer.addView(actionsRowA, LayoutParams(LayoutParams.WRAP_CONTENT, LayoutParams.WRAP_CONTENT).apply {
+            bottomMargin = dp(6)
+        })
+        modeDrawer.addView(actionsRowB, LayoutParams(LayoutParams.WRAP_CONTENT, LayoutParams.WRAP_CONTENT))
+
+        addView(mainCapsule)
+        addView(modeDrawer, LayoutParams(LayoutParams.WRAP_CONTENT, LayoutParams.WRAP_CONTENT).apply {
+            topMargin = dp(6)
+        })
     }
 
     fun updateState(state: OverlayState) {
-        collapsedRuleText.text = state.activeRule.shortLabel
-        val dotColor = when {
-            state.aiSuggestEnabled && state.alignmentFeedback.isLocked -> Color.parseColor("#34D399")
-            state.aiSuggestEnabled -> Color.parseColor("#F5B942")
-            else -> Color.parseColor("#64748B")
-        }
-        collapsedStatusDot.background = circleDrawable(dotColor)
-
-        for ((rule, chip) in ruleChipViews) {
-            val active = rule == state.activeRule
-            chip.setTextColor(if (active) Color.parseColor("#0B0F17") else Color.parseColor("#E2E8F0"))
-            chip.background = pillDrawable(
-                fill = if (active) Color.parseColor("#F5B942") else Color.parseColor("#1E293B"),
-                stroke = if (active) Color.TRANSPARENT else Color.parseColor("#33FFFFFF"),
-                radiusDp = 10f
-            )
-        }
-
-        // Action chips state
-        styleToggleChip(aiButton, state.aiSuggestEnabled, if (state.aiSuggestEnabled) "AI On" else "AI Off", "#34D399")
-        flipButton.alpha = if (state.activeRule.supportsTransform) 1f else 0.38f
-        flipButton.isEnabled = state.activeRule.supportsTransform
-        styleToggleChip(frameButton, state.isResizeMode, "Frame", "#F5B942")
-        styleToggleChip(autoFitButton, state.autoFitViewfinder, "AutoFit", "#38BDF8")
-        styleToggleChip(levelButton, state.showHorizonLevel, "Level", "#34D399")
-        styleToggleChip(hapticButton, state.hapticLockEnabled, "Haptic", "#A78BFA")
-
-        colorDotButton.setTextColor(state.guideColor.argb)
-        colorDotButton.text = "● ${state.guideColor.displayName}"
-
-        val pct = (state.opacity * 100f).toInt().coerceIn(15, 100)
-        opacitySeekBar.progress = pct - 15
-        opacityPercentText.text = "$pct%"
-
-        val suggestion = state.currentSuggestion
-        if (state.aiSuggestEnabled && suggestion != null) {
-            suggestionRow.visibility = View.VISIBLE
-            suggestionText.text = suggestion.reason
-            val showApply = !state.autoApplySuggestions && suggestion.rule != state.activeRule
-            suggestionApplyBtn.visibility = if (showApply) View.VISIBLE else View.GONE
-        } else {
-            suggestionRow.visibility = View.GONE
-        }
-    }
-
-    private fun styleToggleChip(view: TextView, active: Boolean, label: String, activeHex: String) {
-        view.text = label
-        val activeColor = Color.parseColor(activeHex)
-        view.setTextColor(if (active) Color.parseColor("#0B0F17") else Color.parseColor("#CBD5E1"))
-        view.background = pillDrawable(
-            fill = if (active) activeColor else Color.parseColor("#1A2233"),
-            stroke = if (active) Color.TRANSPARENT else Color.parseColor("#29FFFFFF"),
-            radiusDp = 9f
+        val coaching = state.coaching
+        val snapshot = PillRenderSnapshot(
+            aiSuggestEnabled = state.aiSuggestEnabled,
+            isSubjectPickMode = state.isSubjectPickMode,
+            coachStatus = coaching.status,
+            headline = coaching.headline,
+            modeTag = coaching.modeTag,
+            isSubjectPinned = coaching.isSubjectPinned,
+            coachMode = state.coachMode,
+            showGuideLines = state.showGuideLines,
+            isResizeMode = state.isResizeMode,
+            isManualFrameMode = state.isManualFrameMode,
+            hasActiveManualFrame = state.activeManualFrame != null,
+            activePoseId = state.activePoseId
         )
-    }
+        if (snapshot == lastSnapshot) return
+        lastSnapshot = snapshot
 
-    private fun setCollapsed(collapsed: Boolean) {
-        if (isCollapsed == collapsed) return
-        isCollapsed = collapsed
-        applyCollapsedVisibility()
-        onCollapsedChanged(collapsed)
-    }
+        lastAiEnabled = state.aiSuggestEnabled
+        lastPinned = coaching.isSubjectPinned
 
-    private fun applyCollapsedVisibility() {
-        collapsedContainer.visibility = if (isCollapsed) View.VISIBLE else View.GONE
-        expandedContainer.visibility = if (isCollapsed) View.GONE else View.VISIBLE
-    }
+        if (!state.aiSuggestEnabled) {
+            mainCapsuleDrawable.setStroke(dp(1), COLOR_BORDER_IDLE)
+            statusDotDrawable.setColor(COLOR_ASH)
+            headlineText.text = coaching.headline
+            headlineText.setTextColor(COLOR_STONE)
+            pickButton.visibility = View.GONE
+            modeChip.text = "Start Coach"
+            modeChip.setTextColor(COLOR_OBSIDIAN)
+            modeChipDrawable.setColor(COLOR_AMBER)
+            if (drawerOpen) {
+                drawerOpen = false
+                modeDrawer.visibility = View.GONE
+            }
+        } else {
+            pickButton.visibility = View.VISIBLE
+            when {
+                state.isSubjectPickMode -> {
+                    mainCapsuleDrawable.setStroke(dp(1), COLOR_BORDER_AMBER)
+                    statusDotDrawable.setColor(COLOR_AMBER)
+                    headlineText.text = "Tap subject to lock"
+                    headlineText.setTextColor(COLOR_IVORY)
+                    pickButton.text = "Cancel"
+                    pickButton.setTextColor(COLOR_OBSIDIAN)
+                    pickButtonDrawable.setColor(COLOR_AMBER)
+                }
+                coaching.isSubjectPinned -> {
+                    val isLocked = coaching.status == CoachStatus.LOCKED
+                    mainCapsuleDrawable.setStroke(dp(1), if (isLocked) COLOR_BORDER_GREEN else COLOR_BORDER_AMBER)
+                    statusDotDrawable.setColor(if (isLocked) COLOR_LOCK_GREEN else COLOR_AMBER)
+                    headlineText.text = coaching.headline
+                    headlineText.setTextColor(if (isLocked) COLOR_LOCK_GREEN else COLOR_IVORY)
+                    pickButton.text = "× Pin"
+                    pickButton.setTextColor(COLOR_OBSIDIAN)
+                    pickButtonDrawable.setColor(COLOR_IVORY)
+                }
+                else -> {
+                    val isLocked = coaching.status == CoachStatus.LOCKED
+                    val dotColor = when (coaching.status) {
+                        CoachStatus.LOCKED -> COLOR_LOCK_GREEN
+                        CoachStatus.ADJUST -> COLOR_AMBER
+                        CoachStatus.SEARCHING -> COLOR_ASH
+                    }
+                    mainCapsuleDrawable.setStroke(
+                        dp(1),
+                        when (coaching.status) {
+                            CoachStatus.LOCKED -> COLOR_BORDER_GREEN
+                            CoachStatus.ADJUST -> COLOR_BORDER_AMBER
+                            CoachStatus.SEARCHING -> COLOR_BORDER_IDLE
+                        }
+                    )
+                    statusDotDrawable.setColor(dotColor)
+                    headlineText.text = coaching.headline
+                    headlineText.setTextColor(if (isLocked) COLOR_LOCK_GREEN else COLOR_IVORY)
+                    pickButton.text = "◎"
+                    pickButton.setTextColor(COLOR_STONE)
+                    pickButtonDrawable.setColor(COLOR_CHIP_DARK)
+                }
+            }
 
-    private fun makeHeaderIconBtn(symbol: String, onClick: () -> Unit): TextView =
-        TextView(context).apply {
-            text = symbol
-            setTextColor(Color.parseColor("#CBD5E1"))
-            setTextSize(TypedValue.COMPLEX_UNIT_SP, 12f)
-            gravity = Gravity.CENTER
-            background = pillDrawable(Color.parseColor("#1E293B"), Color.TRANSPARENT, 8f)
-            setOnClickListener { onClick() }
+            val rawLabel = if (state.coachMode == CoachMode.AUTO && coaching.modeTag != "Auto") {
+                coaching.modeTag
+            } else {
+                state.coachMode.label
+            }
+            val compactTag = when (rawLabel) {
+                "Portrait" -> "Face ▾"
+                "Landscape" -> "Land ▾"
+                "Center" -> "Ctr ▾"
+                "Object" -> "Obj ▾"
+                "Pose" -> "Pose ▾"
+                else -> "Auto ▾"
+            }
+            modeChip.text = compactTag
+            modeChip.setTextColor(COLOR_IVORY)
+            modeChipDrawable.setColor(COLOR_CHIP_DARK)
         }
 
-    private fun makeActionChip(label: String, onClick: () -> Unit): TextView =
+        for ((mode, btn) in modeButtons) {
+            val active = mode == state.coachMode
+            btn.setTextColor(if (active) COLOR_OBSIDIAN else COLOR_STONE)
+            modeButtonDrawables[mode]?.setColor(if (active) COLOR_AMBER else COLOR_CHIP_DARKER)
+        }
+
+        styleUtilChip(
+            view = gridToggleChip,
+            bg = gridToggleDrawable,
+            active = state.showGuideLines,
+            label = if (state.showGuideLines) "⊞ Grid On" else "⊞ Grid Off"
+        )
+        styleUtilChip(
+            view = frameToggleChip,
+            bg = frameToggleDrawable,
+            active = state.isResizeMode,
+            label = "◫ Frame"
+        )
+        styleUtilChip(
+            view = boxChip,
+            bg = boxDrawable,
+            active = state.isManualFrameMode || state.activeManualFrame != null,
+            label = "▢ Box"
+        )
+        poseCycleChip.visibility = if (state.coachMode == CoachMode.POSE || state.activePoseId != null) View.VISIBLE else View.GONE
+    }
+
+    private fun makeUtilChip(label: String, bg: GradientDrawable, onClick: () -> Unit): TextView =
         TextView(context).apply {
             text = label
-            setTextColor(Color.parseColor("#CBD5E1"))
-            setTextSize(TypedValue.COMPLEX_UNIT_SP, 10.5f)
+            setTextSize(TypedValue.COMPLEX_UNIT_SP, 11f)
             typeface = Typeface.DEFAULT_BOLD
-            gravity = Gravity.CENTER
-            background = pillDrawable(Color.parseColor("#1A2233"), Color.parseColor("#29FFFFFF"), 9f)
-            setPadding(dp(4), dp(6), dp(4), dp(6))
+            setTextColor(COLOR_STONE)
+            background = bg
+            setPadding(dp(10), dp(5), dp(10), dp(5))
             setOnClickListener { onClick() }
         }
 
-    private fun attachDragAndTapListener(target: View, onTap: () -> Unit) {
-        var lastX = 0f
-        var lastY = 0f
-        var moved = false
-        target.setOnTouchListener { _, event ->
-            when (event.actionMasked) {
-                MotionEvent.ACTION_DOWN -> {
-                    lastX = event.rawX
-                    lastY = event.rawY
-                    moved = false
-                    true
-                }
-                MotionEvent.ACTION_MOVE -> {
-                    val dx = (event.rawX - lastX).toInt()
-                    val dy = (event.rawY - lastY).toInt()
-                    if (abs(dx) > 4 || abs(dy) > 4) moved = true
-                    if (moved) {
-                        onDragDelta(dx, dy)
-                        lastX = event.rawX
-                        lastY = event.rawY
-                    }
-                    true
-                }
-                MotionEvent.ACTION_UP -> {
-                    if (moved) onDragFinished() else onTap()
-                    true
-                }
-                else -> false
-            }
-        }
+    private fun styleUtilChip(view: TextView, bg: GradientDrawable, active: Boolean, label: String) {
+        view.text = label
+        view.setTextColor(if (active) COLOR_OBSIDIAN else COLOR_STONE)
+        bg.setColor(if (active) COLOR_AMBER else COLOR_CHIP_DARKER)
     }
 
-    private fun attachDragOnlyListener(target: View) {
+    private fun attachDragListener(target: View) {
         var lastX = 0f
         var lastY = 0f
         var moved = false
@@ -387,7 +427,7 @@ class FloatingControlPillView(
                 MotionEvent.ACTION_MOVE -> {
                     val dx = (event.rawX - lastX).toInt()
                     val dy = (event.rawY - lastY).toInt()
-                    if (abs(dx) > 4 || abs(dy) > 4) moved = true
+                    if (abs(dx) > 5 || abs(dy) > 5) moved = true
                     if (moved) {
                         onDragDelta(dx, dy)
                         lastX = event.rawX
@@ -395,7 +435,7 @@ class FloatingControlPillView(
                     }
                     true
                 }
-                MotionEvent.ACTION_UP -> {
+                MotionEvent.ACTION_UP, MotionEvent.ACTION_CANCEL -> {
                     if (moved) onDragFinished()
                     true
                 }
@@ -421,4 +461,19 @@ class FloatingControlPillView(
         }
 
     private fun dp(v: Int): Int = (v * density).toInt()
+
+    companion object {
+        private val COLOR_OBSIDIAN_GLASS = Color.parseColor("#EE11100E")
+        private val COLOR_OBSIDIAN = Color.parseColor("#090908")
+        private val COLOR_IVORY = Color.parseColor("#F4F1EA")
+        private val COLOR_STONE = Color.parseColor("#9C968B")
+        private val COLOR_ASH = Color.parseColor("#5D5952")
+        private val COLOR_AMBER = Color.parseColor("#E8A838")
+        private val COLOR_LOCK_GREEN = Color.parseColor("#34D399")
+        private val COLOR_CHIP_DARK = Color.parseColor("#252420")
+        private val COLOR_CHIP_DARKER = Color.parseColor("#1A1917")
+        private val COLOR_BORDER_IDLE = Color.parseColor("#30F4F1EA")
+        private val COLOR_BORDER_AMBER = Color.parseColor("#66E8A838")
+        private val COLOR_BORDER_GREEN = Color.parseColor("#6634D399")
+    }
 }

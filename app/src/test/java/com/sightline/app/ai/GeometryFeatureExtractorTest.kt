@@ -110,4 +110,32 @@ class GeometryFeatureExtractorTest {
         assertTrue("Unmasked grid created horizon energy", unmasked.horizonStrength > 0.30f)
         assertTrue("Masked grid suppressed horizon energy", masked.horizonStrength < 0.05f)
     }
+
+    @Test
+    fun `hud exclusion mask suppresses center horizon level bar`() {
+        val w = 120
+        val h = 160
+        val blankWithLevelBar = ByteArray(w * h) { 90.toByte() }
+        val cy = (h - 1) / 2
+        val barHalf = (0.042f * w).toInt()
+        val cx = (w - 1) / 2
+        for (x in (cx - barHalf)..(cx + barHalf)) {
+            blankWithLevelBar[cy * w + x] = 250.toByte()
+        }
+
+        val unmasked = GeometryFeatureExtractor.extract(blankWithLevelBar, w, h, exclusionMask = null)
+        val mask = CompositionGeometry.applyHudExclusionMask(
+            baseMask = null,
+            width = w,
+            height = h,
+            showHorizonLevel = true,
+            horizonTiltDegrees = 0f,
+            coaching = null,
+            aiSuggestEnabled = false
+        )
+        val masked = GeometryFeatureExtractor.extract(blankWithLevelBar, w, h, exclusionMask = mask)
+
+        assertTrue("Unmasked level bar created edge energy", unmasked.horizonStrength > 0.02f)
+        assertTrue("Masked level bar suppressed horizon energy", masked.horizonStrength < 0.001f)
+    }
 }

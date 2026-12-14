@@ -1,12 +1,15 @@
 package com.sightline.app.data
 
 import android.content.Context
-import com.sightline.app.domain.AlignmentFeedback
+import com.sightline.app.domain.CoachMode
+import com.sightline.app.domain.CoachStatus
+import com.sightline.app.domain.CoachingInstruction
 import com.sightline.app.domain.CompositionRule
-import com.sightline.app.domain.GuideColor
-import com.sightline.app.domain.GuideTransform
+import com.sightline.app.domain.ManualFrameTarget
+import com.sightline.app.domain.NormPoint
 import com.sightline.app.domain.OverlayState
-import com.sightline.app.domain.RuleSuggestion
+import com.sightline.app.domain.PhotoAssignments
+import com.sightline.app.domain.PoseMatchResult
 import com.sightline.app.domain.ViewfinderBounds
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
@@ -16,7 +19,7 @@ import kotlin.math.abs
 
 /**
  * Process-wide singleton keeping MainActivity, CompositionOverlayService, Quick Settings Tile,
- * and floating overlay views synchronized with zero IPC overhead.
+ * and overlay HUD synchronized with zero IPC overhead.
  */
 object OverlayStateHolder {
 
@@ -38,7 +41,9 @@ object OverlayStateHolder {
                         isOverlayRunning = current.isOverlayRunning,
                         aiSuggestEnabled = current.aiSuggestEnabled,
                         horizonTiltDegrees = current.horizonTiltDegrees,
-                        isHorizonLevel = current.isHorizonLevel
+                        isHorizonLevel = current.isHorizonLevel,
+                        deviceOrientationDegrees = current.deviceOrientationDegrees,
+                        coaching = if (current.aiSuggestEnabled) current.coaching else initial.coaching
                     )
                 }
             }
@@ -54,49 +59,49 @@ object OverlayStateHolder {
                     isOverlayRunning = false,
                     aiSuggestEnabled = false,
                     isResizeMode = false,
-                    currentSuggestion = null,
-                    alignmentFeedback = AlignmentFeedback()
+                    isSubjectPickMode = false,
+                    isManualFrameMode = false,
+                    activeManualFrame = null,
+                    pendingPinPoint = null,
+                    poseResult = null,
+                    coaching = CoachingInstruction(
+                        headline = "Tap Start Coach",
+                        modeTag = it.coachMode.label
+                    )
                 )
             }
         }
     }
 
-    fun setRule(rule: CompositionRule) {
-        prefs?.saveRule(rule)
-        _state.update { it.copy(activeRule = rule) }
-    }
-
-    fun cycleTransform() {
-        _state.update { current ->
-            val next = current.transform.nextVariant(current.activeRule)
-            prefs?.saveTransform(next)
-            current.copy(transform = next)
+    fun setCoachMode(mode: CoachMode) {
+        prefs?.saveCoachMode(mode)
+        val defaultRule = if (mode == CoachMode.CENTER) {
+            CompositionRule.CENTER_SYMMETRY
+        } else {
+            CompositionRule.RULE_OF_THIRDS
+        }
+        val nextPoseId = if (mode == CoachMode.POSE && _state.value.activePoseId == null) {
+            PoseCatalog.ALL.first().id
+        } else {
+            _state.value.activePoseId
+        }
+        if (nextPoseId != _state.value.activePoseId) {
+            prefs?.saveActivePoseId(nextPoseId)
+        }
+        _state.update {
+            it.copy(
+                coachMode = mode,
+                activeRule = defaultRule,
+                activePoseId = nextPoseId,
+                poseResult = if (mode == CoachMode.POSE) it.poseResult else null,
+                coaching = it.coaching.copy(modeTag = mode.label)
+            )
         }
     }
 
-    fun setTransform(transform: GuideTransform) {
-        val normalized = transform.normalized()
-        prefs?.saveTransform(normalized)
-        _state.update { it.copy(transform = normalized) }
-    }
-
-    fun setOpacity(opacity: Float) {
-        val clamped = opacity.coerceIn(0.15f, 1.0f)
-        prefs?.saveOpacity(clamped)
-        _state.update { it.copy(opacity = clamped) }
-    }
-
-    fun cycleColor() {
-        _state.update { current ->
-            val next = current.guideColor.next()
-            prefs?.saveColor(next)
-            current.copy(guideColor = next)
-        }
-    }
-
-    fun setColor(color: GuideColor) {
-        prefs?.saveColor(color)
-        _state.update { it.copy(guideColor = color) }
+    fun setShowGuideLines(show: Boolean) {
+        prefs?.saveShowGuideLines(show)
+        _state.update { it.copy(showGuideLines = show) }
     }
 
     fun setViewfinderBounds(bounds: ViewfinderBounds, persist: Boolean = true) {
@@ -111,22 +116,175 @@ object OverlayStateHolder {
     }
 
     fun setResizeMode(enabled: Boolean) {
-        _state.update { it.copy(isResizeMode = enabled) }
+        _state.update {
+            it.copy(
+                isResizeMode = enabled,
+                isSubjectPickMode = if (enabled) false else it.isSubjectPickMode,
+                isManualFrameMode = if (enabled) false else it.isManualFrameMode
+            )
+        }
     }
 
-    fun setShowHorizonLevel(enabled: Boolean) {
-        prefs?.saveHorizonLevel(enabled)
-        _state.update { it.copy(showHorizonLevel = enabled) }
+    fun setSubjectPickMode(enabled: Boolean) {
+        _state.update {
+            it.copy(
+                isSubjectPickMode = enabled,
+                isResizeMode = if (enabled) false else it.isResizeMode,
+                isManualFrameMode = if (enabled) false else it.isManualFrameMode
+            )
+        }
     }
 
-    fun updateHorizonTilt(tiltDegrees: Float) {
-        val isLevel = abs(tiltDegrees) <= 1.2f
+    fun setManualFrameMode(enabled: Boolean) {
+        _state.update {
+            it.copy(
+                isManualFrameMode = enabled,
+                isResizeMode = if (enabled) false else it.isResizeMode,
+                isSubjectPickMode = if (enabled) false else it.isSubjectPickMode
+            )
+        }
+    }
+
+    fun commitManualFrame(target: ManualFrameTarget) {
+        _state.update {
+            it.copy(
+                isManualFrameMode = false,
+                activeManualFrame = target,
+                pendingPinPoint = NormPoint(
+                    target.center.x.coerceIn(0f, 1f),
+                    target.center.y.coerceIn(0f, 1f)
+                )
+            )
+        }
+    }
+
+    fun clearManualFrame() {
         _state.update { current ->
-            if (abs(current.horizonTiltDegrees - tiltDegrees) < 0.08f && current.isHorizonLevel == isLevel) {
-                current
+            current.copy(
+                isManualFrameMode = false,
+                activeManualFrame = null,
+                pendingPinPoint = null,
+                clearPinNonce = current.clearPinNonce + 1,
+                coaching = current.coaching.copy(isSubjectPinned = false, suggestedZoomRatio = null)
+            )
+        }
+    }
+
+    fun triggerWholeFrameHunt() {
+        _state.update { current ->
+            current.copy(
+                activeManualFrame = null,
+                isManualFrameMode = false,
+                isSubjectPickMode = false,
+                pendingHuntNonce = current.pendingHuntNonce + 1
+            )
+        }
+    }
+
+    fun setActivePose(poseId: String?) {
+        prefs?.saveActivePoseId(poseId)
+        _state.update { it.copy(activePoseId = poseId, poseResult = null) }
+    }
+
+    fun cyclePoseTemplate() {
+        val next = PoseCatalog.nextAfter(_state.value.activePoseId)
+        setActivePose(next.id)
+    }
+
+    fun setPoseOpacity(opacity: Float) {
+        val clamped = opacity.coerceIn(0.2f, 0.85f)
+        prefs?.savePoseOpacity(clamped)
+        _state.update { it.copy(poseOpacity = clamped) }
+    }
+
+    fun selectAssignment(assignmentId: String?) {
+        val assignment = PhotoAssignments.byId(assignmentId)
+        _state.update { current ->
+            val nextMode = assignment?.recommendedMode ?: current.coachMode
+            current.copy(
+                activeAssignmentId = assignmentId,
+                coachMode = nextMode,
+                coaching = current.coaching.copy(modeTag = nextMode.label)
+            )
+        }
+    }
+
+    fun markAssignmentCompleted(assignmentId: String) {
+        _state.update { current ->
+            if (assignmentId in current.completedAssignmentIds) return@update current
+            val updated = current.completedAssignmentIds + assignmentId
+            prefs?.saveCompletedAssignments(updated)
+            current.copy(completedAssignmentIds = updated)
+        }
+    }
+
+    fun setBeforeScanPath(path: String?) {
+        _state.update { it.copy(beforeScanPath = path) }
+    }
+
+    fun pinSubjectAt(point: NormPoint) {
+        _state.update {
+            it.copy(
+                isSubjectPickMode = false,
+                pendingPinPoint = NormPoint(point.x.coerceIn(0f, 1f), point.y.coerceIn(0f, 1f))
+            )
+        }
+    }
+
+    fun consumePendingPin(): NormPoint? {
+        var consumed: NormPoint? = null
+        _state.update { current ->
+            consumed = current.pendingPinPoint
+            if (consumed == null) current else current.copy(pendingPinPoint = null)
+        }
+        return consumed
+    }
+
+    fun clearSubjectPin() {
+        _state.update { current ->
+            current.copy(
+                isSubjectPickMode = false,
+                isManualFrameMode = false,
+                activeManualFrame = null,
+                pendingPinPoint = null,
+                clearPinNonce = current.clearPinNonce + 1,
+                coaching = current.coaching.copy(isSubjectPinned = false, suggestedZoomRatio = null)
+            )
+        }
+    }
+
+    fun updateHorizonState(tiltDegrees: Float, orientationDegrees: Int) {
+        val isLevel = abs(tiltDegrees) <= 1.5f
+        _state.update { current ->
+            val tiltChanged = abs(current.horizonTiltDegrees - tiltDegrees) >= 0.1f ||
+                current.isHorizonLevel != isLevel ||
+                current.deviceOrientationDegrees != orientationDegrees
+            if (!tiltChanged) return@update current
+
+            // When AI vision isn't active yet, still provide real-time level coaching
+            val nextCoaching = if (!current.aiSuggestEnabled) {
+                when {
+                    abs(tiltDegrees) > 3.0f -> CoachingInstruction(
+                        status = CoachStatus.ADJUST,
+                        headline = levelHintForTilt(tiltDegrees),
+                        modeTag = "Level"
+                    )
+                    else -> CoachingInstruction(
+                        status = CoachStatus.SEARCHING,
+                        headline = "Tap Start Coach",
+                        modeTag = current.coachMode.label
+                    )
+                }
             } else {
-                current.copy(horizonTiltDegrees = tiltDegrees, isHorizonLevel = isLevel)
+                current.coaching
             }
+
+            current.copy(
+                horizonTiltDegrees = tiltDegrees,
+                isHorizonLevel = isLevel,
+                deviceOrientationDegrees = orientationDegrees,
+                coaching = nextCoaching
+            )
         }
     }
 
@@ -138,28 +296,39 @@ object OverlayStateHolder {
     fun setAiSuggestEnabled(enabled: Boolean) {
         _state.update { current ->
             if (enabled) {
-                current.copy(aiSuggestEnabled = true)
+                current.copy(
+                    aiSuggestEnabled = true,
+                    coaching = CoachingInstruction(
+                        status = CoachStatus.SEARCHING,
+                        headline = "Point at your subject",
+                        modeTag = current.coachMode.label
+                    )
+                )
             } else {
                 current.copy(
                     aiSuggestEnabled = false,
-                    currentSuggestion = null,
-                    alignmentFeedback = AlignmentFeedback()
+                    isSubjectPickMode = false,
+                    isManualFrameMode = false,
+                    activeManualFrame = null,
+                    pendingPinPoint = null,
+                    poseResult = null,
+                    coaching = CoachingInstruction(
+                        status = CoachStatus.SEARCHING,
+                        headline = "Tap Start Coach",
+                        modeTag = current.coachMode.label
+                    )
                 )
             }
         }
     }
 
-    fun setAutoApplySuggestions(enabled: Boolean) {
-        prefs?.saveAutoApply(enabled)
-        _state.update { it.copy(autoApplySuggestions = enabled) }
-    }
-
-    fun updateAnalysis(
-        suggestion: RuleSuggestion?,
-        alignment: AlignmentFeedback,
+    fun updateCoachAnalysis(
+        coaching: CoachingInstruction,
         vanishingX: Float,
         vanishingY: Float,
-        autoDetectedBounds: ViewfinderBounds?
+        autoDetectedBounds: ViewfinderBounds?,
+        poseResult: PoseMatchResult? = null,
+        assignmentCompletedId: String? = null
     ) {
         _state.update { current ->
             if (!current.aiSuggestEnabled) return@update current
@@ -170,41 +339,30 @@ object OverlayStateHolder {
                 current.viewfinderBounds
             }
 
-            val shouldAutoApply = current.autoApplySuggestions && suggestion != null
-            val nextRule = if (shouldAutoApply) suggestion.rule else current.activeRule
-            val nextTransform = if (shouldAutoApply && suggestion.rule.supportsTransform) {
-                suggestion.suggestedTransform.normalized()
+            val updatedCompleted = if (assignmentCompletedId != null && assignmentCompletedId !in current.completedAssignmentIds) {
+                val next = current.completedAssignmentIds + assignmentCompletedId
+                prefs?.saveCompletedAssignments(next)
+                next
             } else {
-                current.transform
+                current.completedAssignmentIds
             }
 
             current.copy(
-                activeRule = nextRule,
-                transform = nextTransform,
+                activeRule = coaching.suggestedRule,
                 viewfinderBounds = updatedBounds,
                 vanishingPointX = vanishingX.coerceIn(0.15f, 0.85f),
                 vanishingPointY = vanishingY.coerceIn(0.15f, 0.75f),
-                currentSuggestion = suggestion,
-                alignmentFeedback = alignment
+                coaching = coaching,
+                poseResult = poseResult,
+                completedAssignmentIds = updatedCompleted
             )
         }
     }
 
-    fun applyCurrentSuggestion() {
-        _state.update { current ->
-            val suggestion = current.currentSuggestion ?: return@update current
-            prefs?.saveRule(suggestion.rule)
-            val nextTransform = if (suggestion.rule.supportsTransform) {
-                suggestion.suggestedTransform.normalized().also { prefs?.saveTransform(it) }
-            } else {
-                current.transform
-            }
-            current.copy(
-                activeRule = suggestion.rule,
-                transform = nextTransform,
-                vanishingPointX = suggestion.vanishingPointX,
-                vanishingPointY = suggestion.vanishingPointY
-            )
-        }
-    }
+    /**
+     * Positive tilt means the phone is rolled counter-clockwise, so rotating clockwise (right)
+     * levels the horizon.
+     */
+    internal fun levelHintForTilt(tiltDegrees: Float): String =
+        if (tiltDegrees > 0f) "Rotate right slightly" else "Rotate left slightly"
 }

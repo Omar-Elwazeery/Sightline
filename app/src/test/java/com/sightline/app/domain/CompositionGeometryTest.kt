@@ -1,9 +1,11 @@
 package com.sightline.app.domain
 
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
 import org.junit.Test
 import kotlin.math.hypot
+import kotlin.math.roundToInt
 
 class CompositionGeometryTest {
 
@@ -97,5 +99,91 @@ class CompositionGeometryTest {
         assertTrue(mask[50 * w + 50])
         // Far off-line corner pixel (10, 10) should not be masked
         assertTrue(!mask[10 * w + 10])
+    }
+
+    @Test
+    fun `circle exclusion mask uses min dimension on non-square canvases`() {
+        val prim = GuidePrimitives(circles = listOf(NormCircle(0.5f, 0.5f, 0.16f)))
+        val w = 120
+        val h = 240
+        val mask = CompositionGeometry.buildOverlayExclusionMask(prim, w, h, marginPx = 2)
+        val cx = ((w - 1) * 0.5f).roundToInt()
+        val cy = ((h - 1) * 0.5f).roundToInt()
+        val rMinPx = (0.16f * w).roundToInt() // 19 px
+        val rOldEllipseY = (0.16f * (h - 1)).roundToInt() // 38 px
+
+        assertTrue("Expected true circle top edge masked", mask[(cy - rMinPx) * w + cx])
+        assertTrue("Expected true circle right edge masked", mask[cy * w + (cx + rMinPx)])
+        assertFalse("Old ellipse top edge should NOT be masked", mask[(cy - rOldEllipseY) * w + cx])
+        assertFalse("Old ellipse bottom edge should NOT be masked", mask[(cy + rOldEllipseY) * w + cx])
+    }
+
+    @Test
+    fun `applyHudExclusionMask masks level bar without mutating baseMask`() {
+        val w = 120
+        val h = 200
+        val base = BooleanArray(w * h)
+        val combined = CompositionGeometry.applyHudExclusionMask(
+            baseMask = base,
+            width = w,
+            height = h,
+            showHorizonLevel = true,
+            horizonTiltDegrees = 0f,
+            coaching = null,
+            aiSuggestEnabled = false
+        )
+        val cx = ((w - 1) * 0.5f).roundToInt()
+        val cy = ((h - 1) * 0.5f).roundToInt()
+        assertTrue("Center level bar pixel should be masked", combined[cy * w + cx])
+        assertFalse("Original baseMask must remain unmodified", base[cy * w + cx])
+    }
+
+    @Test
+    fun `applyHudExclusionMask masks entire green lock halo disc when locked`() {
+        val w = 360
+        val h = 480
+        val mask = CompositionGeometry.applyHudExclusionMask(
+            baseMask = null,
+            width = w,
+            height = h,
+            showHorizonLevel = false,
+            horizonTiltDegrees = 0f,
+            coaching = CoachingInstruction(
+                status = CoachStatus.LOCKED,
+                targetPoint = NormPoint(0.25f, 0.25f)
+            ),
+            aiSuggestEnabled = true,
+            capturePxPerDp = 1.0f
+        )
+        val tx = (0.25f * (w - 1)).roundToInt()
+        val ty = (0.25f * (h - 1)).roundToInt()
+        assertTrue("Lock halo disc center should be masked", mask[ty * w + tx])
+        assertTrue("Lock halo disc interior should be masked", mask[ty * w + (tx + 12)])
+        assertTrue("Lock halo disc edge should be masked", mask[ty * w + (tx + 24)])
+        assertFalse("Pixels well outside lock halo should not be masked", mask[ty * w + (tx + 35)])
+    }
+
+    @Test
+    fun `applyHudExclusionMask scales target ring accurately on tablets using capturePxPerDp`() {
+        val w = 360
+        val h = 480
+        val mask = CompositionGeometry.applyHudExclusionMask(
+            baseMask = null,
+            width = w,
+            height = h,
+            showHorizonLevel = false,
+            horizonTiltDegrees = 0f,
+            coaching = CoachingInstruction(
+                status = CoachStatus.ADJUST,
+                targetPoint = NormPoint(0.3f, 0.3f)
+            ),
+            aiSuggestEnabled = true,
+            capturePxPerDp = 0.45f
+        )
+        val tx = (0.3f * (w - 1)).roundToInt()
+        val ty = (0.3f * (h - 1)).roundToInt()
+        // 18dp * 0.45 = 8.1px radius
+        assertTrue("Tablet-scaled ring radius (~8px) should be masked", mask[ty * w + (tx + 8)])
+        assertFalse("Unscaled phone fraction (19px) should NOT be masked on tablet", mask[ty * w + (tx + 19)])
     }
 }

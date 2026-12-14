@@ -10,36 +10,64 @@ import com.google.mlkit.vision.label.ImageLabel
 import com.google.mlkit.vision.label.ImageLabeler
 import com.google.mlkit.vision.label.ImageLabeling
 import com.google.mlkit.vision.label.defaults.ImageLabelerOptions
-import com.sightline.app.domain.AlignmentFeedback
+import com.google.mlkit.vision.objects.DetectedObject
+import com.google.mlkit.vision.objects.ObjectDetection
+import com.google.mlkit.vision.objects.ObjectDetector
+import com.google.mlkit.vision.objects.defaults.ObjectDetectorOptions
+import com.google.mlkit.vision.pose.Pose
+import com.google.mlkit.vision.pose.PoseDetection
+import com.google.mlkit.vision.pose.PoseDetector
+import com.google.mlkit.vision.pose.PoseLandmark
+import com.google.mlkit.vision.pose.defaults.PoseDetectorOptions
+import com.sightline.app.data.PoseCatalog
+import com.sightline.app.domain.CoachMode
+import com.sightline.app.domain.CoachingInstruction
 import com.sightline.app.domain.CompositionGeometry
 import com.sightline.app.domain.CompositionRule
 import com.sightline.app.domain.GuideTransform
+import com.sightline.app.domain.NormPoint
+import com.sightline.app.domain.OrientationMath
 import com.sightline.app.domain.OverlayState
-import com.sightline.app.domain.RuleSuggestion
+import com.sightline.app.domain.PhotoAssignments
+import com.sightline.app.domain.PoseJoint
+import com.sightline.app.domain.PoseMatchResult
 import com.sightline.app.domain.ViewfinderBounds
 import java.util.concurrent.CountDownLatch
 import java.util.concurrent.TimeUnit
 import kotlin.math.max
 
 data class AnalysisOutput(
-    val suggestion: RuleSuggestion,
-    val alignment: AlignmentFeedback,
+    val coaching: CoachingInstruction,
     val vanishingX: Float,
     val vanishingY: Float,
-    val detectedBounds: ViewfinderBounds?
+    val detectedBounds: ViewfinderBounds?,
+    val faceCount: Int = 0,
+    val objectCount: Int = 0,
+    val meanLuma: Float = 128f,
+    val saliencyConcentration: Float = 0f,
+    val deviceRot: Int = 0,
+    val patchScore: Double = 0.0,
+    val patchMargin: Double = 0.0,
+    val poseResult: PoseMatchResult? = null,
+    val assignmentCompletedId: String? = null
 )
 
 /**
- * Lazily initializes bundled offline ML Kit clients (FaceDetection + ImageLabeling) only while
- * AI Suggest is active, and runs them alongside pure-Kotlin geometry and viewfinder detection.
+ * Coordinates bundled offline ML Kit clients (FaceDetection + ObjectDetection + ImageLabeling),
+ * ZNCC PatchSubjectTracker, and viewer-upright GeometryFeatureExtractor across Portrait and Landscape.
  */
 class SceneAnalyzer {
 
     private var faceDetector: FaceDetector? = null
+    private var objectDetector: ObjectDetector? = null
     private var imageLabeler: ImageLabeler? = null
-    private val suggester = CompositionRuleSuggester()
+    private var poseDetector: PoseDetector? = null
+    private val coach = FramingCoachEngine()
+    private val patchTracker = PatchSubjectTracker()
     private val boundsSmoother = ViewfinderBoundsSmoother()
 
+    private var lastClearPinNonce: Int = 0
+    private var lastHuntNonce: Int = 0
     private var lastMaskRule: CompositionRule? = null
     private var lastMaskTransform: GuideTransform? = null
     private var lastMaskW: Int = 0
@@ -56,13 +84,22 @@ class SceneAnalyzer {
                 .build()
             faceDetector = FaceDetection.getClient(faceOpts)
         }
+        if (objectDetector == null) {
+            val objOpts = ObjectDetectorOptions.Builder()
+                .setDetectorMode(ObjectDetectorOptions.SINGLE_IMAGE_MODE)
+                .enableMultipleObjects()
+                .enableClassification()
+                .build()
+            objectDetector = ObjectDetection.getClient(objOpts)
+        }
         if (imageLabeler == null) {
             val labelOpts = ImageLabelerOptions.Builder()
-                .setConfidenceThreshold(0.58f)
+                .setConfidenceThreshold(0.55f)
                 .build()
             imageLabeler = ImageLabeling.getClient(labelOpts)
         }
-        suggester.reset()
+        coach.reset()
+        patchTracker.clear()
         boundsSmoother.reset()
     }
 
@@ -70,11 +107,17 @@ class SceneAnalyzer {
     fun close() {
         faceDetector?.close()
         faceDetector = null
+        objectDetector?.close()
+        objectDetector = null
         imageLabeler?.close()
         imageLabeler = null
+        poseDetector?.close()
+        poseDetector = null
         cachedMask = null
-        suggester.reset()
+        coach.reset()
+        patchTracker.clear()
         boundsSmoother.reset()
+        lastHuntNonce = 0
     }
 
     fun analyze(
@@ -83,10 +126,35 @@ class SceneAnalyzer {
         fullH: Int,
         cropBitmap: Bitmap,
         cropLuma: ByteArray,
-        currentState: OverlayState
+        cropPixels: IntArray = IntArray(0),
+        currentState: OverlayState,
+        pendingPinPoint: NormPoint? = null,
+        capturePxPerDp: Float? = null
     ): AnalysisOutput {
         val cropW = cropBitmap.width
         val cropH = cropBitmap.height
+        val deviceRot = OrientationMath.normalizeQuarterRotation(currentState.deviceOrientationDegrees)
+        val mlKitRot = OrientationMath.mlKitRotationDegrees(deviceRot)
+
+        if (currentState.clearPinNonce != lastClearPinNonce) {
+            patchTracker.clear()
+            lastClearPinNonce = currentState.clearPinNonce
+        }
+
+        // Rotate cropPixels + cropLuma into viewer-upright coordinates so ML Kit,
+        // GeometryFeatureExtractor, PatchSubjectTracker, and exclusion masks stay aligned!
+        val (uprightLuma, uprightW, uprightH) = rotateLumaToUpright(cropLuma, cropW, cropH, deviceRot)
+        val hasPixels = cropPixels.size >= cropW * cropH
+        val uprightPixels = if (hasPixels) {
+            rotatePixelsToUpright(cropPixels, cropW, cropH, deviceRot)
+        } else {
+            IntArray(0)
+        }
+
+        val uprightTap = pendingPinPoint?.let { OrientationMath.screenToUpright(it, deviceRot) }
+        if (uprightTap != null && uprightPixels.isNotEmpty()) {
+            patchTracker.pinAt(uprightPixels, uprightW, uprightH, uprightTap.x, uprightTap.y)
+        }
 
         val detectedRawBounds = if (currentState.autoFitViewfinder && !currentState.isResizeMode) {
             ViewfinderBoundsDetector.detect(fullLuma, fullW, fullH)
@@ -99,27 +167,61 @@ class SceneAnalyzer {
             null
         }
 
-        val mask = getOrBuildExclusionMask(
-            rule = currentState.activeRule,
-            transform = currentState.transform,
-            w = cropW,
-            h = cropH,
-            vanishingX = currentState.vanishingPointX,
-            vanishingY = currentState.vanishingPointY
+        val trackedPatchUpright: NormalizedBox? = if (uprightTap == null && patchTracker.isActive && uprightPixels.isNotEmpty()) {
+            patchTracker.track(uprightPixels, uprightW, uprightH)
+        } else {
+            null
+        }
+
+        // Build guide & HUD exclusion masks directly in viewer-upright coordinates
+        val guideMask = if (currentState.showGuideLines) {
+            getOrBuildUprightGuideMask(
+                rule = currentState.activeRule,
+                transform = currentState.transform,
+                uprightW = uprightW,
+                uprightH = uprightH,
+                vanishingX = currentState.vanishingPointX,
+                vanishingY = currentState.vanishingPointY
+            )
+        } else {
+            null
+        }
+        val uprightMask = CompositionGeometry.applyHudExclusionMask(
+            baseMask = guideMask,
+            width = uprightW,
+            height = uprightH,
+            showHorizonLevel = currentState.showHorizonLevel,
+            horizonTiltDegrees = currentState.horizonTiltDegrees,
+            coaching = currentState.coaching,
+            aiSuggestEnabled = currentState.aiSuggestEnabled,
+            capturePxPerDp = capturePxPerDp
         )
 
-        // Dispatch ML Kit tasks asynchronously, then compute pure-Kotlin geometry on current thread
-        val detector = faceDetector
+        val needsPose = currentState.coachMode == CoachMode.POSE || currentState.activePoseId != null
+        val activePoseDetector = if (needsPose) ensurePoseDetector() else null
+
+        val fDetector = faceDetector
+        val oDetector = objectDetector
         val labeler = imageLabeler
-        val inputImage = InputImage.fromBitmap(cropBitmap, 0)
+        val inputImage = InputImage.fromBitmap(cropBitmap, mlKitRot)
 
         var facesResult: List<Face> = emptyList()
+        var objectsResult: List<DetectedObject> = emptyList()
         var labelsResult: List<ImageLabel> = emptyList()
-        val latch = CountDownLatch(2)
+        var poseDetection: Pose? = null
+        val latch = CountDownLatch(4)
 
-        if (detector != null) {
-            detector.process(inputImage)
+        if (fDetector != null) {
+            fDetector.process(inputImage)
                 .addOnSuccessListener { facesResult = it }
+                .addOnCompleteListener { latch.countDown() }
+        } else {
+            latch.countDown()
+        }
+
+        if (oDetector != null) {
+            oDetector.process(inputImage)
+                .addOnSuccessListener { objectsResult = it }
                 .addOnCompleteListener { latch.countDown() }
         } else {
             latch.countDown()
@@ -133,56 +235,185 @@ class SceneAnalyzer {
             latch.countDown()
         }
 
+        if (activePoseDetector != null) {
+            activePoseDetector.process(inputImage)
+                .addOnSuccessListener { poseDetection = it }
+                .addOnCompleteListener { latch.countDown() }
+        } else {
+            latch.countDown()
+        }
+
         val geometry = GeometryFeatureExtractor.extract(
-            luma = cropLuma,
-            width = cropW,
-            height = cropH,
-            exclusionMask = mask
+            luma = uprightLuma,
+            width = uprightW,
+            height = uprightH,
+            exclusionMask = uprightMask
         )
 
-        latch.await(650L, TimeUnit.MILLISECONDS)
+        latch.await(800L, TimeUnit.MILLISECONDS)
 
         val normFaces = facesResult.map { face ->
             val b = face.boundingBox
             NormalizedBox(
-                left = (b.left.toFloat() / max(1, cropW)).coerceIn(0f, 1f),
-                top = (b.top.toFloat() / max(1, cropH)).coerceIn(0f, 1f),
-                right = (b.right.toFloat() / max(1, cropW)).coerceIn(0f, 1f),
-                bottom = (b.bottom.toFloat() / max(1, cropH)).coerceIn(0f, 1f)
+                left = (b.left.toFloat() / max(1, uprightW)).coerceIn(0f, 1f),
+                top = (b.top.toFloat() / max(1, uprightH)).coerceIn(0f, 1f),
+                right = (b.right.toFloat() / max(1, uprightW)).coerceIn(0f, 1f),
+                bottom = (b.bottom.toFloat() / max(1, uprightH)).coerceIn(0f, 1f)
             )
+        }
+        val normObjects = objectsResult.mapNotNull { obj ->
+            val b = obj.boundingBox
+            val box = NormalizedBox(
+                left = (b.left.toFloat() / max(1, uprightW)).coerceIn(0f, 1f),
+                top = (b.top.toFloat() / max(1, uprightH)).coerceIn(0f, 1f),
+                right = (b.right.toFloat() / max(1, uprightW)).coerceIn(0f, 1f),
+                bottom = (b.bottom.toFloat() / max(1, uprightH)).coerceIn(0f, 1f)
+            )
+            val isEdgeSlab = (box.left <= 0.01f || box.right >= 0.99f) && box.area > 0.25f
+            if (box.area in 0.015f..0.55f && !isEdgeSlab) box else null
         }
         val sceneLabels = labelsResult.map { SceneLabel(it.text, it.confidence) }
         val sceneFeatures = SceneFeatures(
             faces = normFaces,
+            objects = normObjects,
             labels = sceneLabels,
             geometry = geometry
         )
 
-        val suggestion = suggester.evaluate(sceneFeatures)
-        val aspectRatio = cropW.toFloat() / max(1, cropH).toFloat()
-        val alignment = AlignmentEvaluator.evaluate(
-            activeRule = currentState.activeRule,
-            transform = currentState.transform,
-            aspectRatio = aspectRatio,
-            vanishingX = currentState.vanishingPointX,
-            vanishingY = currentState.vanishingPointY,
-            scene = sceneFeatures
+        val huntRec = if (currentState.pendingHuntNonce != lastHuntNonce) {
+            lastHuntNonce = currentState.pendingHuntNonce
+            WholeFrameHunter.hunt(
+                luma = uprightLuma,
+                argb = uprightPixels,
+                width = uprightW,
+                height = uprightH,
+                scene = sceneFeatures
+            )?.also { rec ->
+                if (uprightPixels.isNotEmpty()) {
+                    patchTracker.pinAt(uprightPixels, uprightW, uprightH, rec.subjectPoint.x, rec.subjectPoint.y)
+                }
+            }
+        } else {
+            null
+        }
+
+        val poseResult = if (needsPose) {
+            val template = PoseCatalog.byId(currentState.activePoseId) ?: PoseCatalog.ALL.first()
+            val (detectedJoints, confidences) = extractNormalizedPose(poseDetection, uprightW, uprightH)
+            PoseAlignmentScorer.score(detectedJoints, template, confidences)
+        } else {
+            null
+        }
+
+        val coaching = coach.evaluate(
+            coachMode = currentState.coachMode,
+            scene = sceneFeatures,
+            horizonTiltDegrees = currentState.horizonTiltDegrees,
+            pendingPinPoint = uprightTap,
+            clearPinNonce = currentState.clearPinNonce,
+            pinnedPatchBox = trackedPatchUpright,
+            isPatchTrackerActive = patchTracker.isActive,
+            activeManualFrame = currentState.activeManualFrame,
+            huntRecommendation = huntRec,
+            poseResult = poseResult
         )
 
+        val completedAssignmentId = PhotoAssignments.byId(currentState.activeAssignmentId)
+            ?.takeIf { it.isSatisfied(sceneFeatures, coaching) }
+            ?.id
+
         return AnalysisOutput(
-            suggestion = suggestion,
-            alignment = alignment,
+            coaching = coaching,
             vanishingX = geometry.estimatedVanishingX,
             vanishingY = geometry.estimatedVanishingY,
-            detectedBounds = smoothedBounds
+            detectedBounds = smoothedBounds,
+            faceCount = normFaces.size,
+            objectCount = normObjects.size,
+            meanLuma = geometry.meanLuma,
+            saliencyConcentration = geometry.saliencyConcentration,
+            deviceRot = deviceRot,
+            patchScore = patchTracker.lastScore,
+            patchMargin = patchTracker.lastMargin,
+            poseResult = poseResult,
+            assignmentCompletedId = completedAssignmentId
         )
     }
 
-    private fun getOrBuildExclusionMask(
+    private fun rotatePixelsToUpright(src: IntArray, w: Int, h: Int, rot: Int): IntArray {
+        return when (rot) {
+            90 -> {
+                val out = IntArray(w * h)
+                for (v in 0 until w) {
+                    val sx = w - 1 - v
+                    val dstRow = v * h
+                    for (u in 0 until h) {
+                        out[dstRow + u] = src[u * w + sx]
+                    }
+                }
+                out
+            }
+            270 -> {
+                val out = IntArray(w * h)
+                for (v in 0 until w) {
+                    val dstRow = v * h
+                    for (u in 0 until h) {
+                        out[dstRow + u] = src[(h - 1 - u) * w + v]
+                    }
+                }
+                out
+            }
+            180 -> {
+                val out = IntArray(w * h)
+                val total = w * h
+                for (i in 0 until total) {
+                    out[i] = src[total - 1 - i]
+                }
+                out
+            }
+            else -> src
+        }
+    }
+
+    private fun rotateLumaToUpright(src: ByteArray, w: Int, h: Int, rot: Int): Triple<ByteArray, Int, Int> {
+        return when (rot) {
+            90 -> {
+                val out = ByteArray(w * h)
+                for (v in 0 until w) {
+                    val sx = w - 1 - v
+                    val dstRow = v * h
+                    for (u in 0 until h) {
+                        out[dstRow + u] = src[u * w + sx]
+                    }
+                }
+                Triple(out, h, w)
+            }
+            270 -> {
+                val out = ByteArray(w * h)
+                for (v in 0 until w) {
+                    val dstRow = v * h
+                    for (u in 0 until h) {
+                        out[dstRow + u] = src[(h - 1 - u) * w + v]
+                    }
+                }
+                Triple(out, h, w)
+            }
+            180 -> {
+                val out = ByteArray(w * h)
+                val total = w * h
+                for (i in 0 until total) {
+                    out[i] = src[total - 1 - i]
+                }
+                Triple(out, w, h)
+            }
+            else -> Triple(src, w, h)
+        }
+    }
+
+    private fun getOrBuildUprightGuideMask(
         rule: CompositionRule,
         transform: GuideTransform,
-        w: Int,
-        h: Int,
+        uprightW: Int,
+        uprightH: Int,
         vanishingX: Float,
         vanishingY: Float
     ): BooleanArray {
@@ -190,8 +421,8 @@ class SceneAnalyzer {
         if (existing != null &&
             lastMaskRule == rule &&
             lastMaskTransform == transform &&
-            lastMaskW == w &&
-            lastMaskH == h &&
+            lastMaskW == uprightW &&
+            lastMaskH == uprightH &&
             rule != CompositionRule.LEADING_LINES
         ) {
             return existing
@@ -199,16 +430,61 @@ class SceneAnalyzer {
         val primitives = CompositionGeometry.generate(
             rule = rule,
             transform = transform,
-            aspectRatio = w.toFloat() / max(1, h).toFloat(),
+            aspectRatio = uprightW.toFloat() / max(1, uprightH).toFloat(),
             vanishingX = vanishingX,
             vanishingY = vanishingY
         )
-        return CompositionGeometry.buildOverlayExclusionMask(primitives, w, h, marginPx = 2).also {
+        return CompositionGeometry.buildOverlayExclusionMask(primitives, uprightW, uprightH, marginPx = 2).also {
             cachedMask = it
             lastMaskRule = rule
             lastMaskTransform = transform
-            lastMaskW = w
-            lastMaskH = h
+            lastMaskW = uprightW
+            lastMaskH = uprightH
         }
+    }
+
+    @Synchronized
+    private fun ensurePoseDetector(): PoseDetector {
+        return poseDetector ?: PoseDetection.getClient(
+            PoseDetectorOptions.Builder()
+                .setDetectorMode(PoseDetectorOptions.STREAM_MODE)
+                .build()
+        ).also { poseDetector = it }
+    }
+
+    private fun extractNormalizedPose(
+        pose: Pose?,
+        uprightW: Int,
+        uprightH: Int
+    ): Pair<Map<PoseJoint, NormPoint>, Map<PoseJoint, Float>> {
+        if (pose == null) return emptyMap<PoseJoint, NormPoint>() to emptyMap()
+        val mapping = listOf(
+            PoseLandmark.NOSE to PoseJoint.NOSE,
+            PoseLandmark.LEFT_SHOULDER to PoseJoint.LEFT_SHOULDER,
+            PoseLandmark.RIGHT_SHOULDER to PoseJoint.RIGHT_SHOULDER,
+            PoseLandmark.LEFT_ELBOW to PoseJoint.LEFT_ELBOW,
+            PoseLandmark.RIGHT_ELBOW to PoseJoint.RIGHT_ELBOW,
+            PoseLandmark.LEFT_WRIST to PoseJoint.LEFT_WRIST,
+            PoseLandmark.RIGHT_WRIST to PoseJoint.RIGHT_WRIST,
+            PoseLandmark.LEFT_HIP to PoseJoint.LEFT_HIP,
+            PoseLandmark.RIGHT_HIP to PoseJoint.RIGHT_HIP,
+            PoseLandmark.LEFT_KNEE to PoseJoint.LEFT_KNEE,
+            PoseLandmark.RIGHT_KNEE to PoseJoint.RIGHT_KNEE,
+            PoseLandmark.LEFT_ANKLE to PoseJoint.LEFT_ANKLE,
+            PoseLandmark.RIGHT_ANKLE to PoseJoint.RIGHT_ANKLE
+        )
+        val pts = mutableMapOf<PoseJoint, NormPoint>()
+        val confs = mutableMapOf<PoseJoint, Float>()
+        val w = max(1, uprightW).toFloat()
+        val h = max(1, uprightH).toFloat()
+        for ((mlType, joint) in mapping) {
+            val lm = pose.getPoseLandmark(mlType) ?: continue
+            pts[joint] = NormPoint(
+                x = (lm.position.x / w).coerceIn(0f, 1f),
+                y = (lm.position.y / h).coerceIn(0f, 1f)
+            )
+            confs[joint] = lm.inFrameLikelihood
+        }
+        return pts to confs
     }
 }

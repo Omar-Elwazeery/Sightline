@@ -1,7 +1,87 @@
 package com.sightline.app.domain
 
 /**
- * Curated photography composition rules supported by Sightline.
+ * Plain-English shooting modes for the live framing coach.
+ */
+enum class CoachMode(
+    val id: String,
+    val label: String,
+    val hint: String
+) {
+    AUTO("auto", "Auto", "Detects people, horizons, symmetry, or close-up objects"),
+    PORTRAIT("portrait", "Portrait", "Guides eye placement, headroom, and distance"),
+    LANDSCAPE("landscape", "Landscape", "Levels the horizon and balances sky vs ground"),
+    CENTER("center", "Center", "Aligns symmetry, doorways, and centered subjects"),
+    OBJECT("object", "Object", "Places food, pets, or products on natural focal points"),
+    POSE("pose", "Pose", "Matches live body posture to a silhouette guide");
+
+    companion object {
+        fun fromId(id: String?): CoachMode =
+            entries.firstOrNull { it.id == id } ?: AUTO
+    }
+}
+
+enum class CoachStatus {
+    SEARCHING,
+    ADJUST,
+    LOCKED
+}
+
+data class NormBox(
+    val left: Float,
+    val top: Float,
+    val right: Float,
+    val bottom: Float
+)
+
+data class ManualFrameTarget(
+    val center: NormPoint,
+    val box: NormBox,
+    val suggestedZoomRatio: Float
+)
+
+data class HuntRecommendation(
+    val subjectPoint: NormPoint,
+    val box: NormBox,
+    val suggestedZoomRatio: Float,
+    val styleTag: String,
+    val headline: String
+)
+
+data class PoseSegmentFeedback(
+    val segmentId: String,
+    val aligned: Boolean,
+    val angleErrorDeg: Float
+)
+
+data class PoseMatchResult(
+    val poseId: String,
+    val score: Int,
+    val segments: List<PoseSegmentFeedback>,
+    val headlineCue: String,
+    val isLocked: Boolean
+)
+
+/**
+ * Live directional instruction & optical rangefinder coordinates emitted by FramingCoachEngine.
+ */
+data class CoachingInstruction(
+    val status: CoachStatus = CoachStatus.SEARCHING,
+    val headline: String = "Point at your subject",
+    val modeTag: String = "Auto",
+    val subjectPoint: NormPoint? = null,
+    val targetPoint: NormPoint? = null,
+    val trackedBox: NormBox? = null,
+    val isSubjectPinned: Boolean = false,
+    val horizonCurrentY: Float? = null,
+    val horizonTargetY: Float? = null,
+    val lockProgress: Float = 0f,
+    val suggestedRule: CompositionRule = CompositionRule.RULE_OF_THIRDS,
+    val suggestedZoomRatio: Float? = null
+)
+
+/**
+ * Curated photography composition rules rendered subtly as optical guides.
  */
 enum class CompositionRule(
     val id: String,
@@ -98,33 +178,8 @@ data class GuideTransform(
 }
 
 /**
- * High-visibility overlay stroke palette.
- */
-enum class GuideColor(
-    val id: String,
-    val argb: Int,
-    val displayName: String
-) {
-    WHITE("white", 0xFFFFFFFF.toInt(), "White"),
-    GOLD("gold", 0xFFF5B942.toInt(), "Gold"),
-    CYAN("cyan", 0xFF38BDF8.toInt(), "Cyan"),
-    CORAL("coral", 0xFFFB7185.toInt(), "Coral"),
-    EMERALD("emerald", 0xFF34D399.toInt(), "Emerald");
-
-    fun next(): GuideColor {
-        val list = entries
-        return list[(ordinal + 1) % list.size]
-    }
-
-    companion object {
-        fun fromId(id: String?): GuideColor =
-            entries.firstOrNull { it.id == id } ?: WHITE
-    }
-}
-
-/**
- * Normalized [0..1] viewfinder crop inside the full screen so grids align with the camera preview
- * rather than covering dark top/bottom OEM camera toolbars.
+ * Normalized [0..1] viewfinder crop inside the full screen so HUD & guides align with the
+ * camera preview rather than covering dark top/bottom OEM camera toolbars.
  */
 data class ViewfinderBounds(
     val leftFraction: Float = 0f,
@@ -158,55 +213,36 @@ enum class AspectPreset(val label: String, val bounds: ViewfinderBounds) {
     FULL("Full", ViewfinderBounds.FULL_SCREEN)
 }
 
-/**
- * Real-time AI rule recommendation emitted by the offline scene pipeline.
- */
-data class RuleSuggestion(
-    val rule: CompositionRule,
-    val suggestedTransform: GuideTransform = GuideTransform(),
-    val vanishingPointX: Float = 0.5f,
-    val vanishingPointY: Float = 0.382f,
-    val confidence: Float,
-    val reason: String
-)
-
-/**
- * Real-time framing alignment feedback against the currently active rule.
- */
-data class AlignmentFeedback(
-    val lockScore: Float = 0f,
-    val isLocked: Boolean = false,
-    val activeTargetX: Float? = null,
-    val activeTargetY: Float? = null,
-    val subjectX: Float? = null,
-    val subjectY: Float? = null,
-    val nudgeDx: Float = 0f,
-    val nudgeDy: Float = 0f,
-    val symmetryPercent: Int? = null,
-    val detectedHorizonY: Float? = null
-)
-
-/**
- * Single source of truth shared between MainActivity, Overlay Service, GridView, and Floating Pill.
- */
 data class OverlayState(
     val isOverlayRunning: Boolean = false,
+    val coachMode: CoachMode = CoachMode.AUTO,
+    val showGuideLines: Boolean = true,
     val activeRule: CompositionRule = CompositionRule.RULE_OF_THIRDS,
     val transform: GuideTransform = GuideTransform(),
-    val opacity: Float = 0.70f,
-    val strokeWidthDp: Float = 1.4f,
-    val guideColor: GuideColor = GuideColor.WHITE,
+    val opacity: Float = 0.32f,
+    val strokeWidthDp: Float = 1.0f,
     val viewfinderBounds: ViewfinderBounds = ViewfinderBounds.RATIO_4_3,
     val autoFitViewfinder: Boolean = true,
     val isResizeMode: Boolean = false,
+    val isSubjectPickMode: Boolean = false,
+    val pendingPinPoint: NormPoint? = null,
+    val clearPinNonce: Int = 0,
     val showHorizonLevel: Boolean = true,
     val horizonTiltDegrees: Float = 0f,
     val isHorizonLevel: Boolean = false,
+    val deviceOrientationDegrees: Int = 0,
     val hapticLockEnabled: Boolean = true,
     val aiSuggestEnabled: Boolean = false,
-    val autoApplySuggestions: Boolean = false,
     val vanishingPointX: Float = 0.5f,
     val vanishingPointY: Float = 0.382f,
-    val currentSuggestion: RuleSuggestion? = null,
-    val alignmentFeedback: AlignmentFeedback = AlignmentFeedback()
+    val coaching: CoachingInstruction = CoachingInstruction(),
+    val isManualFrameMode: Boolean = false,
+    val activeManualFrame: ManualFrameTarget? = null,
+    val pendingHuntNonce: Int = 0,
+    val activePoseId: String? = null,
+    val poseOpacity: Float = 0.45f,
+    val poseResult: PoseMatchResult? = null,
+    val activeAssignmentId: String? = null,
+    val completedAssignmentIds: Set<String> = emptySet(),
+    val beforeScanPath: String? = null
 )

@@ -373,8 +373,9 @@ object CompositionGeometry {
     }
 
     /**
-     * Builds a boolean exclusion mask over a [width] x [height] pixel buffer marking pixels near
-     * any active guide line or arc so the offline vision pipeline ignores Sightline's own overlay.
+     * Builds a boolean exclusion mask over a [width] x [height] viewer-upright buffer marking
+     * pixels near any active guide line, arc, or circle so the offline vision pipeline ignores
+     * Sightline's own drawn composition guides.
      */
     fun buildOverlayExclusionMask(
         primitives: GuidePrimitives,
@@ -385,7 +386,275 @@ object CompositionGeometry {
         val mask = BooleanArray(width * height)
         if (width <= 0 || height <= 0) return mask
 
-        fun markStamp(px: Int, py: Int) {
+        val minDim = min(width, height).toFloat()
+
+        fun rasterizeNormSegment(x1: Float, y1: Float, x2: Float, y2: Float) {
+            rasterizePixelSegment(
+                mask = mask,
+                width = width,
+                height = height,
+                sx1 = x1 * (width - 1),
+                sy1 = y1 * (height - 1),
+                sx2 = x2 * (width - 1),
+                sy2 = y2 * (height - 1),
+                marginPx = marginPx
+            )
+        }
+
+        for (line in primitives.lines) {
+            rasterizeNormSegment(line.x1, line.y1, line.x2, line.y2)
+        }
+        for (arc in primitives.arcs) {
+            val samples = 24
+            var prev = arc.pointAt(0f)
+            for (i in 1..samples) {
+                val next = arc.pointAt(i.toFloat() / samples)
+                rasterizeNormSegment(prev.x, prev.y, next.x, next.y)
+                prev = next
+            }
+        }
+        for (circle in primitives.circles) {
+            val samples = 32
+            val cxPx = circle.cx * (width - 1)
+            val cyPx = circle.cy * (height - 1)
+            val radPx = circle.radiusNorm * minDim
+            for (i in 0 until samples) {
+                val a0 = (2.0 * PI * i) / samples
+                val a1 = (2.0 * PI * (i + 1)) / samples
+                rasterizePixelSegment(
+                    mask = mask,
+                    width = width,
+                    height = height,
+                    sx1 = cxPx + radPx * cos(a0).toFloat(),
+                    sy1 = cyPx + radPx * sin(a0).toFloat(),
+                    sx2 = cxPx + radPx * cos(a1).toFloat(),
+                    sy2 = cyPx + radPx * sin(a1).toFloat(),
+                    marginPx = marginPx
+                )
+            }
+        }
+        return mask
+    }
+
+    /**
+     * Masks dynamic HUD strokes (horizon level bar, target ring, guiding vector, tracked corner
+     * brackets, horizon ticks, and center aim reticle) in viewer-upright coordinates on top of an
+     * optional cached guide mask without mutating [baseMask].
+     */
+    fun applyHudExclusionMask(
+        baseMask: BooleanArray?,
+        width: Int,
+        height: Int,
+        showHorizonLevel: Boolean,
+        horizonTiltDegrees: Float,
+        coaching: CoachingInstruction?,
+        aiSuggestEnabled: Boolean,
+        capturePxPerDp: Float? = null,
+        marginPx: Int = 3
+    ): BooleanArray {
+        val total = max(0, width * height)
+        val mask = if (baseMask != null && baseMask.size >= total) {
+            baseMask.copyOf(total)
+        } else {
+            BooleanArray(total)
+        }
+        if (width <= 0 || height <= 0) return mask
+
+        val cx = (width - 1) * 0.5f
+        val cy = (height - 1) * 0.5f
+        val minDim = min(width, height).toFloat()
+        val pxPerDp = if (capturePxPerDp != null && capturePxPerDp > 0f) {
+            capturePxPerDp
+        } else {
+            minDim / 360f
+        }
+        val effMargin = max(marginPx, (2f * pxPerDp).roundToInt())
+
+        if (showHorizonLevel) {
+            val anchorInner = 16f * pxPerDp
+            val anchorOuter = 24f * pxPerDp
+            rasterizePixelSegment(mask, width, height, cx - anchorOuter, cy, cx - anchorInner, cy, effMargin)
+            rasterizePixelSegment(mask, width, height, cx + anchorInner, cy, cx + anchorOuter, cy, effMargin)
+
+            val tiltRad = Math.toRadians(horizonTiltDegrees.toDouble())
+            val halfLen = 12f * pxPerDp
+            val dx = (halfLen * cos(tiltRad)).toFloat()
+            val dy = (halfLen * sin(tiltRad)).toFloat()
+            rasterizePixelSegment(mask, width, height, cx - dx, cy - dy, cx + dx, cy + dy, effMargin)
+        }
+
+        if (!aiSuggestEnabled || coaching == null) return mask
+
+        // Tracked box outward-padded corner brackets (interior kept unmasked)
+        val box = coaching.trackedBox
+        var hasBox = false
+        var bx0 = 0f
+        var by0 = 0f
+        var bx1 = 0f
+        var by1 = 0f
+        if (box != null) {
+            hasBox = true
+            val pad = 6f * pxPerDp
+            bx0 = (box.left * (width - 1) - pad).coerceIn(0f, (width - 1).toFloat())
+            by0 = (box.top * (height - 1) - pad).coerceIn(0f, (height - 1).toFloat())
+            bx1 = (box.right * (width - 1) + pad).coerceIn(0f, (width - 1).toFloat())
+            by1 = (box.bottom * (height - 1) + pad).coerceIn(0f, (height - 1).toFloat())
+            val arm = minOf(14f * pxPerDp, (bx1 - bx0) * 0.25f, (by1 - by0) * 0.25f)
+                .coerceAtLeast(6f * pxPerDp)
+
+            rasterizePixelSegment(mask, width, height, bx0, by0 + arm, bx0, by0, effMargin)
+            rasterizePixelSegment(mask, width, height, bx0, by0, bx0 + arm, by0, effMargin)
+            rasterizePixelSegment(mask, width, height, bx1 - arm, by0, bx1, by0, effMargin)
+            rasterizePixelSegment(mask, width, height, bx1, by0, bx1, by0 + arm, effMargin)
+            rasterizePixelSegment(mask, width, height, bx0, by1 - arm, bx0, by1, effMargin)
+            rasterizePixelSegment(mask, width, height, bx0, by1, bx0 + arm, by1, effMargin)
+            rasterizePixelSegment(mask, width, height, bx1 - arm, by1, bx1, by1, effMargin)
+            rasterizePixelSegment(mask, width, height, bx1, by1 - arm, bx1, by1, effMargin)
+        }
+
+        val target = coaching.targetPoint
+        if (target != null) {
+            val tx = target.x * (width - 1)
+            val ty = target.y * (height - 1)
+            val ringRad = 18f * pxPerDp
+            rasterizePixelCircle(mask, width, height, tx, ty, ringRad, effMargin)
+            if (coaching.status == CoachStatus.LOCKED) {
+                rasterizePixelDisc(mask, width, height, tx, ty, 24f * pxPerDp + effMargin)
+            }
+
+            val subject = coaching.subjectPoint
+            if (subject != null) {
+                val sx = subject.x * (width - 1)
+                val sy = subject.y * (height - 1)
+                if (coaching.status != CoachStatus.LOCKED) {
+                    val startX = if (hasBox) tx.coerceIn(bx0, bx1) else sx
+                    val startY = if (hasBox) ty.coerceIn(by0, by1) else sy
+                    val vecDx = tx - startX
+                    val vecDy = ty - startY
+                    val dist = hypot(vecDx.toDouble(), vecDy.toDouble()).toFloat()
+                    if (dist > ringRad + 4f * pxPerDp) {
+                        val scale = (dist - ringRad) / dist
+                        rasterizePixelSegment(
+                            mask,
+                            width,
+                            height,
+                            startX,
+                            startY,
+                            startX + vecDx * scale,
+                            startY + vecDy * scale,
+                            effMargin
+                        )
+                    }
+                }
+                if (!hasBox) {
+                    rasterizePixelDisc(mask, width, height, sx, sy, 6.8f * pxPerDp + effMargin)
+                }
+            }
+        } else if (coaching.status == CoachStatus.SEARCHING) {
+            val gap = 14f * pxPerDp
+            val outer = 20f * pxPerDp
+            rasterizePixelSegment(mask, width, height, cx - outer, cy, cx - gap, cy, effMargin)
+            rasterizePixelSegment(mask, width, height, cx + gap, cy, cx + outer, cy, effMargin)
+            rasterizePixelSegment(mask, width, height, cx, cy - outer, cx, cy - gap, effMargin)
+            rasterizePixelSegment(mask, width, height, cx, cy + gap, cx, cy + outer, effMargin)
+        }
+
+        val horizonTargetY = coaching.horizonTargetY
+        if (horizonTargetY != null) {
+            val hy = horizonTargetY * (height - 1)
+            rasterizePixelSegment(
+                mask,
+                width,
+                height,
+                0.02f * (width - 1),
+                hy,
+                0.07f * (width - 1),
+                hy,
+                effMargin
+            )
+            rasterizePixelSegment(
+                mask,
+                width,
+                height,
+                0.93f * (width - 1),
+                hy,
+                0.98f * (width - 1),
+                hy,
+                effMargin
+            )
+        }
+
+        return mask
+    }
+
+    private fun rasterizePixelDisc(
+        mask: BooleanArray,
+        width: Int,
+        height: Int,
+        cxPx: Float,
+        cyPx: Float,
+        radPx: Float
+    ) {
+        if (radPx <= 0f) return
+        val rSq = radPx * radPx
+        val minY = max(0, kotlin.math.floor((cyPx - radPx).toDouble()).toInt())
+        val maxY = min(height - 1, kotlin.math.ceil((cyPx + radPx).toDouble()).toInt())
+        val minX = max(0, kotlin.math.floor((cxPx - radPx).toDouble()).toInt())
+        val maxX = min(width - 1, kotlin.math.ceil((cxPx + radPx).toDouble()).toInt())
+        for (y in minY..maxY) {
+            val dy = y - cyPx
+            val dySq = dy * dy
+            val rowOffset = y * width
+            for (x in minX..maxX) {
+                val dx = x - cxPx
+                if (dx * dx + dySq <= rSq) {
+                    mask[rowOffset + x] = true
+                }
+            }
+        }
+    }
+
+    private fun rasterizePixelCircle(
+        mask: BooleanArray,
+        width: Int,
+        height: Int,
+        cxPx: Float,
+        cyPx: Float,
+        radPx: Float,
+        marginPx: Int
+    ) {
+        val samples = 24
+        for (i in 0 until samples) {
+            val a0 = (2.0 * PI * i) / samples
+            val a1 = (2.0 * PI * (i + 1)) / samples
+            rasterizePixelSegment(
+                mask = mask,
+                width = width,
+                height = height,
+                sx1 = cxPx + radPx * cos(a0).toFloat(),
+                sy1 = cyPx + radPx * sin(a0).toFloat(),
+                sx2 = cxPx + radPx * cos(a1).toFloat(),
+                sy2 = cyPx + radPx * sin(a1).toFloat(),
+                marginPx = marginPx
+            )
+        }
+    }
+
+    private fun rasterizePixelSegment(
+        mask: BooleanArray,
+        width: Int,
+        height: Int,
+        sx1: Float,
+        sy1: Float,
+        sx2: Float,
+        sy2: Float,
+        marginPx: Int
+    ) {
+        val steps = max(1, hypot((sx2 - sx1).toDouble(), (sy2 - sy1).toDouble()).roundToInt())
+        for (i in 0..steps) {
+            val f = i.toFloat() / steps
+            val px = (sx1 + (sx2 - sx1) * f).roundToInt()
+            val py = (sy1 + (sy2 - sy1) * f).roundToInt()
             val minY = max(0, py - marginPx)
             val maxY = min(height - 1, py + marginPx)
             val minX = max(0, px - marginPx)
@@ -397,45 +666,5 @@ object CompositionGeometry {
                 }
             }
         }
-
-        fun rasterizeSegment(x1: Float, y1: Float, x2: Float, y2: Float) {
-            val sx1 = x1 * (width - 1)
-            val sy1 = y1 * (height - 1)
-            val sx2 = x2 * (width - 1)
-            val sy2 = y2 * (height - 1)
-            val steps = max(1, hypot((sx2 - sx1).toDouble(), (sy2 - sy1).toDouble()).roundToInt())
-            for (i in 0..steps) {
-                val f = i.toFloat() / steps
-                val px = (sx1 + (sx2 - sx1) * f).roundToInt()
-                val py = (sy1 + (sy2 - sy1) * f).roundToInt()
-                markStamp(px, py)
-            }
-        }
-
-        for (line in primitives.lines) {
-            rasterizeSegment(line.x1, line.y1, line.x2, line.y2)
-        }
-        for (arc in primitives.arcs) {
-            val samples = 24
-            var prev = arc.pointAt(0f)
-            for (i in 1..samples) {
-                val next = arc.pointAt(i.toFloat() / samples)
-                rasterizeSegment(prev.x, prev.y, next.x, next.y)
-                prev = next
-            }
-        }
-        for (circle in primitives.circles) {
-            val samples = 32
-            for (i in 0 until samples) {
-                val a0 = (2.0 * PI * i) / samples
-                val a1 = (2.0 * PI * (i + 1)) / samples
-                val p0x = circle.cx + circle.radiusNorm * cos(a0).toFloat()
-                val p0y = circle.cy + circle.radiusNorm * sin(a0).toFloat()
-                val p1x = circle.cx + circle.radiusNorm * cos(a1).toFloat()
-                val p1y = circle.cy + circle.radiusNorm * sin(a1).toFloat()
-                rasterizeSegment(p0x, p0y, p1x, p1y)
-            }
-        }
-        return mask
     }
 }
