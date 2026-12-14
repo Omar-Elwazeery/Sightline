@@ -13,6 +13,14 @@ Sightline floats over your stock OEM Camera so you keep **100% of native Xiaomi 
 
 ---
 
+## Screenshots
+
+| Coach Home | Darkroom Lab | Assignments | Pro Cam (`3:4`) |
+| :---: | :---: | :---: | :---: |
+| <img src="docs/screenshots/01_coach_home.png" width="210" alt="Coach Home" /> | <img src="docs/screenshots/02_darkroom.png" width="210" alt="Darkroom Film Lab" /> | <img src="docs/screenshots/03_assignments.png" width="210" alt="Composition Assignments" /> | <img src="docs/screenshots/04_pro_cam.png" width="210" alt="Pro Cam 3:4 Viewfinder" /> |
+
+---
+
 ## What’s New in v2.0.0
 
 ### 1. Next-Level Overlay Camera Coach
