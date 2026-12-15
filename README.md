@@ -1,6 +1,6 @@
 # Sightline — 100% Offline Photography Coach, Film Darkroom & Pro Cam
 
-**Sightline v2.0.0** is an **entirely offline** Android photography suite styled with a **Leica / Analog Film Editorial** darkroom aesthetic (`#090908` warm obsidian, film-amber `#E8A838`, editorial serif headings, tabular monospace EXIF telemetry, custom uniform-stroke vector icons, and precision 41-tick dial sliders).
+**Sightline v2.1.0** is an **entirely offline** Android photography suite styled with a **Leica / Analog Film Editorial** darkroom aesthetic (`#090908` warm obsidian, film-amber `#E8A838`, editorial serif headings, tabular monospace EXIF telemetry, custom uniform-stroke vector icons, and precision 41-tick dial sliders).
 
 Sightline floats over your stock OEM Camera so you keep **100% of native Xiaomi / GCam / Pixel HDR, Night Mode, and multi-lens ISP quality** — and pairs it with a unified **OpenGL ES 3.0 Offline Film Lab**, **EXIF-preserving gallery borders**, and an optional **CameraX Pro Cam**.
 
@@ -21,7 +21,33 @@ Sightline floats over your stock OEM Camera so you keep **100% of native Xiaomi 
 
 ---
 
-## What’s New in v2.0.0
+## What’s New in v2.1.0
+
+### Aim & Tracking
+- **Scan-once world lock:** After one scan, the target is anchored to the phone's attitude (`TYPE_GAME_ROTATION_VECTOR` quaternion via `AttitudeTracker` + `AttitudeRayProjector`), so the guide stays fixed in the world as you pan. ML Kit pauses while locked, which saves battery and stops jitter.
+- **`AimLockGate`:** A 250 ms dwell before locking, and release only past a 0.15 offset or 5.5° tilt, with a single haptic tick on lock. This fixes the Locked/Pan flicker.
+- **Smarter `Hunt`:** An Oklab saliency map (`SaliencyMapExtractor`) plus a selfie-segmentation boost. `Portrait` now requires a face or person label (`SubjectLabelJudge`).
+- **Unbiased multi-idea coach:** The coach offers several composition ideas instead of a single fixed suggestion. The Ghost HUD mode collapses the capsule into a minimal pill.
+
+### Zoom Policy (`AutoZoomPolicy`)
+- Uses an optical lens first, read from the phone's real lens list (universal multi-lens support).
+- An optional **`Crop`** zoom that only goes as far as the result stays at **≥ 3 MP** of the real capture resolution.
+- Otherwise it shows a clear *"Step closer (≈N×) · or tap 2×"* hint.
+
+### Pro Cam
+- **Pro Cam-first** home flow, with the UI split into components (`ProCameraComponents`, `ProCameraExposurePanel`, `ProCameraPoseStrip`).
+- **DNG RAW capture** (RAW+JPEG) with the DNG path kept in the recipe. Pro Cam and imported photos default to the **`RAW` (Original)** look.
+- Requests the display's highest refresh rate for a smoother viewfinder and overlay.
+- **See / Take fix:** Pro Cam scans save their own SEE frame and target box. The See vs. Take button is disabled when no scan frame exists.
+- Expanded pose catalog (22 poses) with scene-aware pose suggestions (`PoseSceneSuggester`).
+
+### Darkroom
+- **Colour grading wheel** (shadows / midtones / highlights) and Oklab-based look generation in `LutGenerator`.
+- DNG / RAW import in the gallery, and improved EXIF preservation.
+
+---
+
+## v2.0.0 Feature Set
 
 ### 1. Next-Level Overlay Camera Coach
 - **60 Hz Gyro + ~2.2 FPS ZNCC Hybrid Tracking:** Smooth gyroscope inertial prediction fused with RGB + ZNCC visual anchors (`HybridSubjectPredictor` + `GyroMotionTracker`) that smoothly follows moving subjects over any stock camera app.
@@ -48,7 +74,14 @@ Sightline floats over your stock OEM Camera so you keep **100% of native Xiaomi 
 
 ## Automated GitHub Releases (`.github/workflows/release-apk.yml`)
 
-Pushing a version tag (`v*`, e.g., `v2.0.0`) or triggering **Actions → Build & Release Android APK** automatically:
+Releases are **tag-driven**. Pushing commits to `main` alone does **not** build a release. Bump `versionName` in `app/build.gradle.kts`, then push a matching tag:
+
+```powershell
+git tag v2.1.0
+git push origin v2.1.0
+```
+
+Pushing a version tag (`v*`, e.g., `v2.1.0`) or triggering **Actions → Build & Release Android APK** automatically:
 1. Runs `./gradlew testDebugUnitTest assembleRelease --no-daemon`.
 2. Verifies zero network permissions in the merged release manifest.
 3. Packages `arm64-v8a`, `armeabi-v7a`, `x86_64`, and `universal` release APKs plus `SHA256SUMS.txt`.
