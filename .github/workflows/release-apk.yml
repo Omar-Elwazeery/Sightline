@@ -84,17 +84,13 @@ jobs:
 
           OUT="release-apks"
           mkdir -p "$OUT"
-          for abi in arm64-v8a armeabi-v7a x86_64 universal; do
-            SRC="app/build/outputs/apk/release/app-${abi}-release.apk"
-            if [ -f "$SRC" ]; then
-              cp "$SRC" "$OUT/Sightline-${TAG}-${abi}.apk"
-            fi
-          done
-
-          if [ -z "$(ls -A "$OUT")" ]; then
-            echo "ERROR: No release APKs found in app/build/outputs/apk/release/"
+          SRC="app/build/outputs/apk/release/app-release.apk"
+          if [ ! -f "$SRC" ]; then
+            echo "ERROR: $SRC not found"
+            ls -la app/build/outputs/apk/release/ || true
             exit 1
           fi
+          cp "$SRC" "$OUT/Sightline-${TAG}.apk"
 
           (cd "$OUT" && sha256sum *.apk > SHA256SUMS.txt)
           ls -lh "$OUT"
