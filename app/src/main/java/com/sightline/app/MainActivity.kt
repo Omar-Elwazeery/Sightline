@@ -27,6 +27,8 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.unit.dp
 import com.sightline.app.camera.ProCameraScreen
+import com.sightline.app.crash.CrashReportScreen
+import com.sightline.app.crash.CrashReporter
 import com.sightline.app.data.OverlayStateHolder
 import com.sightline.app.lab.FilmLookPreset
 import com.sightline.app.lab.PhotoRecipe
@@ -54,6 +56,23 @@ class MainActivity : ComponentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         enableEdgeToEdge()
+
+        // If the previous run crashed, show the report before touching camera/ML code
+        // (which may be what crashed) so the user can copy and send it.
+        val crashReport = CrashReporter.pendingReport(this)
+        if (crashReport != null) {
+            setContent {
+                CrashReportScreen(
+                    report = crashReport,
+                    onContinue = {
+                        CrashReporter.clear(this)
+                        recreate()
+                    }
+                )
+            }
+            return
+        }
+
         requestHighRefreshRate()
         OverlayStateHolder.init(this)
         handleIncomingIntent(intent)
