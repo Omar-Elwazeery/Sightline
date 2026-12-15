@@ -10,8 +10,9 @@ mlkitFaceDetection = "16.1.7"
 mlkitImageLabeling = "17.0.9"
 mlkitObjectDetection = "17.0.2"
 mlkitPoseDetection = "18.0.0-beta5"
+mlkitSegmentation = "16.0.0-beta6"
 exifInterface = "1.4.0"
-camerax = "1.4.2"
+camerax = "1.5.3"
 junit = "4.13.2"
 
 [libraries]
@@ -29,6 +30,7 @@ mlkit-face-detection = { group = "com.google.mlkit", name = "face-detection", ve
 mlkit-image-labeling = { group = "com.google.mlkit", name = "image-labeling", version.ref = "mlkitImageLabeling" }
 mlkit-objectdetection = { group = "com.google.mlkit", name = "object-detection", version.ref = "mlkitObjectDetection" }
 mlkit-pose-detection = { group = "com.google.mlkit", name = "pose-detection", version.ref = "mlkitPoseDetection" }
+mlkit-segmentation-selfie = { group = "com.google.mlkit", name = "segmentation-selfie", version.ref = "mlkitSegmentation" }
 androidx-exifinterface = { group = "androidx.exifinterface", name = "exifinterface", version.ref = "exifInterface" }
 androidx-camera-core = { group = "androidx.camera", name = "camera-core", version.ref = "camerax" }
 androidx-camera-camera2 = { group = "androidx.camera", name = "camera-camera2", version.ref = "camerax" }

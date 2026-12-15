@@ -54,6 +54,7 @@ class MainActivity : ComponentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         enableEdgeToEdge()
+        requestHighRefreshRate()
         OverlayStateHolder.init(this)
         handleIncomingIntent(intent)
 
@@ -65,6 +66,29 @@ class MainActivity : ComponentActivity() {
                     onConsumeIncomingImage = { incomingImageUri.value = null },
                     onConsumeOpenLab = { openLabRequested.value = false }
                 )
+            }
+        }
+    }
+
+    private fun requestHighRefreshRate() {
+        runCatching {
+            val activeDisplay = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+                display
+            } else {
+                @Suppress("DEPRECATION")
+                windowManager.defaultDisplay
+            } ?: return
+            val currentMode = activeDisplay.mode
+            val bestMode = activeDisplay.supportedModes
+                .filter {
+                    it.physicalWidth == currentMode.physicalWidth &&
+                        it.physicalHeight == currentMode.physicalHeight
+                }
+                .maxByOrNull { it.refreshRate }
+                ?: return
+            window.attributes = window.attributes.apply {
+                preferredDisplayModeId = bestMode.modeId
+                preferredRefreshRate = bestMode.refreshRate
             }
         }
     }
@@ -123,7 +147,7 @@ private fun SightlineRoot(
             id = "rec_${System.currentTimeMillis()}",
             sourceUri = uri.toString(),
             createdAtMs = System.currentTimeMillis(),
-            look = FilmLookPreset.DAYLIGHT_400,
+            look = FilmLookPreset.NONE,
             beforeFramePath = state.beforeScanPath
         )
         editingRecipe = newRecipe
@@ -154,13 +178,15 @@ private fun SightlineRoot(
         ProCameraScreen(
             onOpenDarkroom = { activeTab = HomeTab.LAB },
             onOpenOverlayHub = { activeTab = HomeTab.COACH },
-            onCapturedPhoto = { uri, look ->
+            onCapturedPhoto = { uri, look, rawDngPath ->
                 editingRecipe = PhotoRecipe(
                     id = "rec_${System.currentTimeMillis()}",
                     sourceUri = uri.toString(),
                     createdAtMs = System.currentTimeMillis(),
                     look = look,
-                    beforeFramePath = state.beforeScanPath
+                    beforeFramePath = state.beforeScanPath,
+                    beforeFrameBox = state.beforeScanBox,
+                    rawDngPath = rawDngPath
                 )
                 activeTab = HomeTab.LAB
             }
@@ -196,11 +222,13 @@ private fun SightlineRoot(
                         id = "rec_${System.currentTimeMillis()}",
                         sourceUri = uri.toString(),
                         createdAtMs = System.currentTimeMillis(),
-                        look = FilmLookPreset.DAYLIGHT_400,
+                        look = FilmLookPreset.NONE,
                         beforeFramePath = state.beforeScanPath
                     )
                 },
                 onDeleteRecipe = { id ->
+                    val existing = recipeStore.load(id)
+                    existing?.rawDngPath?.let { p -> runCatching { java.io.File(p).delete() } }
                     recipeStore.delete(id)
                     java.io.File(context.cacheDir, "thumbs")
                         .listFiles { f -> f.name.startsWith("thumb_${id}_") }

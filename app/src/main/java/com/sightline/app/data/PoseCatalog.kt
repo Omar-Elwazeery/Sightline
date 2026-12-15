@@ -2,11 +2,12 @@ package com.sightline.app.data
 
 import com.sightline.app.domain.NormPoint
 import com.sightline.app.domain.PoseCategory
+import com.sightline.app.domain.PoseFigure
 import com.sightline.app.domain.PoseJoint
 import com.sightline.app.domain.PoseTemplate
 
 /**
- * Clean-room library of 12 original vector silhouette poses across 4 categories.
+ * Clean-room library of 22 original vector silhouette poses across 6 categories (incl. Couples & Groups).
  */
 object PoseCatalog {
 
@@ -511,6 +512,236 @@ object PoseCatalog {
                 PoseJoint.LEFT_ANKLE to NormPoint(0.28f, 0.87f),
                 PoseJoint.RIGHT_ANKLE to NormPoint(0.43f, 0.87f)
             )
+        ),
+
+        // Groups (4 clean-room 3-person silhouettes)
+        PoseTemplate(
+            id = "group_trio_huddle",
+            name = "Trio Huddle",
+            category = PoseCategory.GROUPS,
+            headRadius = 0.050f,
+            partnerHeadRadius = 0.048f,
+            silhouetteSegments = UPPER_BODY_EDGES,
+            partnerSilhouetteSegments = UPPER_BODY_EDGES,
+            joints = mapOf(
+                PoseJoint.NOSE to NormPoint(0.50f, 0.25f),
+                PoseJoint.LEFT_SHOULDER to NormPoint(0.41f, 0.37f),
+                PoseJoint.RIGHT_SHOULDER to NormPoint(0.59f, 0.37f),
+                PoseJoint.LEFT_ELBOW to NormPoint(0.35f, 0.50f),
+                PoseJoint.RIGHT_ELBOW to NormPoint(0.65f, 0.50f),
+                PoseJoint.LEFT_WRIST to NormPoint(0.29f, 0.43f),
+                PoseJoint.RIGHT_WRIST to NormPoint(0.71f, 0.43f),
+                PoseJoint.LEFT_HIP to NormPoint(0.44f, 0.67f),
+                PoseJoint.RIGHT_HIP to NormPoint(0.56f, 0.67f)
+            ),
+            partnerJoints = mapOf(
+                PoseJoint.NOSE to NormPoint(0.28f, 0.31f),
+                PoseJoint.LEFT_SHOULDER to NormPoint(0.18f, 0.43f),
+                PoseJoint.RIGHT_SHOULDER to NormPoint(0.37f, 0.41f),
+                PoseJoint.LEFT_ELBOW to NormPoint(0.16f, 0.57f),
+                PoseJoint.RIGHT_ELBOW to NormPoint(0.40f, 0.54f),
+                PoseJoint.LEFT_WRIST to NormPoint(0.22f, 0.66f),
+                PoseJoint.RIGHT_WRIST to NormPoint(0.45f, 0.50f),
+                PoseJoint.LEFT_HIP to NormPoint(0.22f, 0.72f),
+                PoseJoint.RIGHT_HIP to NormPoint(0.35f, 0.71f)
+            ),
+            extraFigures = listOf(
+                PoseFigure(
+                    headRadius = 0.048f,
+                    silhouetteSegments = UPPER_BODY_EDGES,
+                    joints = mapOf(
+                        PoseJoint.NOSE to NormPoint(0.72f, 0.31f),
+                        PoseJoint.LEFT_SHOULDER to NormPoint(0.63f, 0.41f),
+                        PoseJoint.RIGHT_SHOULDER to NormPoint(0.82f, 0.43f),
+                        PoseJoint.LEFT_ELBOW to NormPoint(0.60f, 0.54f),
+                        PoseJoint.RIGHT_ELBOW to NormPoint(0.84f, 0.57f),
+                        PoseJoint.LEFT_WRIST to NormPoint(0.55f, 0.50f),
+                        PoseJoint.RIGHT_WRIST to NormPoint(0.78f, 0.66f),
+                        PoseJoint.LEFT_HIP to NormPoint(0.65f, 0.71f),
+                        PoseJoint.RIGHT_HIP to NormPoint(0.78f, 0.72f)
+                    )
+                )
+            )
+        ),
+        PoseTemplate(
+            id = "group_street_crew",
+            name = "Street Crew",
+            category = PoseCategory.GROUPS,
+            headRadius = 0.046f,
+            partnerHeadRadius = 0.044f,
+            silhouetteSegments = FULL_BODY_EDGES,
+            partnerSilhouetteSegments = FULL_BODY_EDGES,
+            joints = mapOf(
+                PoseJoint.NOSE to NormPoint(0.50f, 0.19f),
+                PoseJoint.LEFT_SHOULDER to NormPoint(0.42f, 0.29f),
+                PoseJoint.RIGHT_SHOULDER to NormPoint(0.58f, 0.29f),
+                PoseJoint.LEFT_ELBOW to NormPoint(0.39f, 0.43f),
+                PoseJoint.RIGHT_ELBOW to NormPoint(0.61f, 0.43f),
+                PoseJoint.LEFT_WRIST to NormPoint(0.44f, 0.53f),
+                PoseJoint.RIGHT_WRIST to NormPoint(0.56f, 0.53f),
+                PoseJoint.LEFT_HIP to NormPoint(0.44f, 0.52f),
+                PoseJoint.RIGHT_HIP to NormPoint(0.56f, 0.52f),
+                PoseJoint.LEFT_KNEE to NormPoint(0.42f, 0.69f),
+                PoseJoint.RIGHT_KNEE to NormPoint(0.58f, 0.69f),
+                PoseJoint.LEFT_ANKLE to NormPoint(0.41f, 0.86f),
+                PoseJoint.RIGHT_ANKLE to NormPoint(0.59f, 0.86f)
+            ),
+            partnerJoints = mapOf(
+                PoseJoint.NOSE to NormPoint(0.24f, 0.23f),
+                PoseJoint.LEFT_SHOULDER to NormPoint(0.16f, 0.33f),
+                PoseJoint.RIGHT_SHOULDER to NormPoint(0.31f, 0.34f),
+                PoseJoint.LEFT_ELBOW to NormPoint(0.14f, 0.46f),
+                PoseJoint.RIGHT_ELBOW to NormPoint(0.33f, 0.46f),
+                PoseJoint.LEFT_WRIST to NormPoint(0.19f, 0.55f),
+                PoseJoint.RIGHT_WRIST to NormPoint(0.30f, 0.56f),
+                PoseJoint.LEFT_HIP to NormPoint(0.19f, 0.55f),
+                PoseJoint.RIGHT_HIP to NormPoint(0.29f, 0.55f),
+                PoseJoint.LEFT_KNEE to NormPoint(0.18f, 0.71f),
+                PoseJoint.RIGHT_KNEE to NormPoint(0.30f, 0.71f),
+                PoseJoint.LEFT_ANKLE to NormPoint(0.17f, 0.87f),
+                PoseJoint.RIGHT_ANKLE to NormPoint(0.31f, 0.87f)
+            ),
+            extraFigures = listOf(
+                PoseFigure(
+                    headRadius = 0.044f,
+                    silhouetteSegments = FULL_BODY_EDGES,
+                    joints = mapOf(
+                        PoseJoint.NOSE to NormPoint(0.76f, 0.23f),
+                        PoseJoint.LEFT_SHOULDER to NormPoint(0.69f, 0.34f),
+                        PoseJoint.RIGHT_SHOULDER to NormPoint(0.84f, 0.33f),
+                        PoseJoint.LEFT_ELBOW to NormPoint(0.67f, 0.46f),
+                        PoseJoint.RIGHT_ELBOW to NormPoint(0.86f, 0.46f),
+                        PoseJoint.LEFT_WRIST to NormPoint(0.70f, 0.56f),
+                        PoseJoint.RIGHT_WRIST to NormPoint(0.81f, 0.55f),
+                        PoseJoint.LEFT_HIP to NormPoint(0.71f, 0.55f),
+                        PoseJoint.RIGHT_HIP to NormPoint(0.81f, 0.55f),
+                        PoseJoint.LEFT_KNEE to NormPoint(0.70f, 0.71f),
+                        PoseJoint.RIGHT_KNEE to NormPoint(0.82f, 0.71f),
+                        PoseJoint.LEFT_ANKLE to NormPoint(0.69f, 0.87f),
+                        PoseJoint.RIGHT_ANKLE to NormPoint(0.83f, 0.87f)
+                    )
+                )
+            )
+        ),
+        PoseTemplate(
+            id = "group_friends_laugh",
+            name = "Candid Trio",
+            category = PoseCategory.GROUPS,
+            headRadius = 0.048f,
+            partnerHeadRadius = 0.047f,
+            silhouetteSegments = FULL_BODY_EDGES,
+            partnerSilhouetteSegments = FULL_BODY_EDGES,
+            joints = mapOf(
+                PoseJoint.NOSE to NormPoint(0.51f, 0.21f),
+                PoseJoint.LEFT_SHOULDER to NormPoint(0.43f, 0.31f),
+                PoseJoint.RIGHT_SHOULDER to NormPoint(0.59f, 0.32f),
+                PoseJoint.LEFT_ELBOW to NormPoint(0.38f, 0.40f),
+                PoseJoint.RIGHT_ELBOW to NormPoint(0.64f, 0.42f),
+                PoseJoint.LEFT_WRIST to NormPoint(0.32f, 0.34f),
+                PoseJoint.RIGHT_WRIST to NormPoint(0.70f, 0.36f),
+                PoseJoint.LEFT_HIP to NormPoint(0.45f, 0.54f),
+                PoseJoint.RIGHT_HIP to NormPoint(0.57f, 0.54f),
+                PoseJoint.LEFT_KNEE to NormPoint(0.44f, 0.71f),
+                PoseJoint.RIGHT_KNEE to NormPoint(0.58f, 0.70f),
+                PoseJoint.LEFT_ANKLE to NormPoint(0.43f, 0.87f),
+                PoseJoint.RIGHT_ANKLE to NormPoint(0.60f, 0.86f)
+            ),
+            partnerJoints = mapOf(
+                PoseJoint.NOSE to NormPoint(0.28f, 0.24f),
+                PoseJoint.LEFT_SHOULDER to NormPoint(0.19f, 0.34f),
+                PoseJoint.RIGHT_SHOULDER to NormPoint(0.35f, 0.34f),
+                PoseJoint.LEFT_ELBOW to NormPoint(0.16f, 0.47f),
+                PoseJoint.RIGHT_ELBOW to NormPoint(0.38f, 0.46f),
+                PoseJoint.LEFT_WRIST to NormPoint(0.20f, 0.57f),
+                PoseJoint.RIGHT_WRIST to NormPoint(0.43f, 0.44f),
+                PoseJoint.LEFT_HIP to NormPoint(0.22f, 0.56f),
+                PoseJoint.RIGHT_HIP to NormPoint(0.33f, 0.56f),
+                PoseJoint.LEFT_KNEE to NormPoint(0.21f, 0.72f),
+                PoseJoint.RIGHT_KNEE to NormPoint(0.34f, 0.72f),
+                PoseJoint.LEFT_ANKLE to NormPoint(0.20f, 0.87f),
+                PoseJoint.RIGHT_ANKLE to NormPoint(0.35f, 0.87f)
+            ),
+            extraFigures = listOf(
+                PoseFigure(
+                    headRadius = 0.047f,
+                    silhouetteSegments = FULL_BODY_EDGES,
+                    joints = mapOf(
+                        PoseJoint.NOSE to NormPoint(0.74f, 0.25f),
+                        PoseJoint.LEFT_SHOULDER to NormPoint(0.66f, 0.35f),
+                        PoseJoint.RIGHT_SHOULDER to NormPoint(0.82f, 0.34f),
+                        PoseJoint.LEFT_ELBOW to NormPoint(0.63f, 0.47f),
+                        PoseJoint.RIGHT_ELBOW to NormPoint(0.85f, 0.47f),
+                        PoseJoint.LEFT_WRIST to NormPoint(0.58f, 0.45f),
+                        PoseJoint.RIGHT_WRIST to NormPoint(0.81f, 0.57f),
+                        PoseJoint.LEFT_HIP to NormPoint(0.68f, 0.56f),
+                        PoseJoint.RIGHT_HIP to NormPoint(0.79f, 0.56f),
+                        PoseJoint.LEFT_KNEE to NormPoint(0.67f, 0.72f),
+                        PoseJoint.RIGHT_KNEE to NormPoint(0.80f, 0.72f),
+                        PoseJoint.LEFT_ANKLE to NormPoint(0.66f, 0.87f),
+                        PoseJoint.RIGHT_ANKLE to NormPoint(0.81f, 0.87f)
+                    )
+                )
+            )
+        ),
+        PoseTemplate(
+            id = "group_stair_tier",
+            name = "Tiered Group",
+            category = PoseCategory.GROUPS,
+            headRadius = 0.047f,
+            partnerHeadRadius = 0.046f,
+            silhouetteSegments = FULL_BODY_EDGES,
+            partnerSilhouetteSegments = FULL_BODY_EDGES,
+            joints = mapOf(
+                PoseJoint.NOSE to NormPoint(0.50f, 0.16f),
+                PoseJoint.LEFT_SHOULDER to NormPoint(0.42f, 0.26f),
+                PoseJoint.RIGHT_SHOULDER to NormPoint(0.58f, 0.26f),
+                PoseJoint.LEFT_ELBOW to NormPoint(0.39f, 0.39f),
+                PoseJoint.RIGHT_ELBOW to NormPoint(0.61f, 0.39f),
+                PoseJoint.LEFT_WRIST to NormPoint(0.43f, 0.49f),
+                PoseJoint.RIGHT_WRIST to NormPoint(0.57f, 0.49f),
+                PoseJoint.LEFT_HIP to NormPoint(0.44f, 0.49f),
+                PoseJoint.RIGHT_HIP to NormPoint(0.56f, 0.49f),
+                PoseJoint.LEFT_KNEE to NormPoint(0.43f, 0.65f),
+                PoseJoint.RIGHT_KNEE to NormPoint(0.57f, 0.65f),
+                PoseJoint.LEFT_ANKLE to NormPoint(0.43f, 0.80f),
+                PoseJoint.RIGHT_ANKLE to NormPoint(0.57f, 0.80f)
+            ),
+            partnerJoints = mapOf(
+                PoseJoint.NOSE to NormPoint(0.27f, 0.33f),
+                PoseJoint.LEFT_SHOULDER to NormPoint(0.19f, 0.43f),
+                PoseJoint.RIGHT_SHOULDER to NormPoint(0.35f, 0.44f),
+                PoseJoint.LEFT_ELBOW to NormPoint(0.16f, 0.56f),
+                PoseJoint.RIGHT_ELBOW to NormPoint(0.37f, 0.56f),
+                PoseJoint.LEFT_WRIST to NormPoint(0.21f, 0.65f),
+                PoseJoint.RIGHT_WRIST to NormPoint(0.34f, 0.64f),
+                PoseJoint.LEFT_HIP to NormPoint(0.22f, 0.64f),
+                PoseJoint.RIGHT_HIP to NormPoint(0.33f, 0.64f),
+                PoseJoint.LEFT_KNEE to NormPoint(0.20f, 0.77f),
+                PoseJoint.RIGHT_KNEE to NormPoint(0.35f, 0.77f),
+                PoseJoint.LEFT_ANKLE to NormPoint(0.21f, 0.90f),
+                PoseJoint.RIGHT_ANKLE to NormPoint(0.34f, 0.90f)
+            ),
+            extraFigures = listOf(
+                PoseFigure(
+                    headRadius = 0.046f,
+                    silhouetteSegments = FULL_BODY_EDGES,
+                    joints = mapOf(
+                        PoseJoint.NOSE to NormPoint(0.73f, 0.33f),
+                        PoseJoint.LEFT_SHOULDER to NormPoint(0.65f, 0.44f),
+                        PoseJoint.RIGHT_SHOULDER to NormPoint(0.81f, 0.43f),
+                        PoseJoint.LEFT_ELBOW to NormPoint(0.63f, 0.56f),
+                        PoseJoint.RIGHT_ELBOW to NormPoint(0.84f, 0.56f),
+                        PoseJoint.LEFT_WRIST to NormPoint(0.66f, 0.64f),
+                        PoseJoint.RIGHT_WRIST to NormPoint(0.79f, 0.65f),
+                        PoseJoint.LEFT_HIP to NormPoint(0.67f, 0.64f),
+                        PoseJoint.RIGHT_HIP to NormPoint(0.78f, 0.64f),
+                        PoseJoint.LEFT_KNEE to NormPoint(0.65f, 0.77f),
+                        PoseJoint.RIGHT_KNEE to NormPoint(0.80f, 0.77f),
+                        PoseJoint.LEFT_ANKLE to NormPoint(0.66f, 0.90f),
+                        PoseJoint.RIGHT_ANKLE to NormPoint(0.79f, 0.90f)
+                    )
+                )
+            )
         )
     )
 
@@ -519,5 +750,11 @@ object PoseCatalog {
     fun nextAfter(currentId: String?): PoseTemplate {
         val idx = ALL.indexOfFirst { it.id == currentId }
         return ALL[(idx + 1) % ALL.size]
+    }
+
+    fun previousBefore(currentId: String?): PoseTemplate {
+        val idx = ALL.indexOfFirst { it.id == currentId }
+        val prev = if (idx <= 0) ALL.lastIndex else idx - 1
+        return ALL[prev]
     }
 }

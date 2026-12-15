@@ -72,6 +72,7 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.viewinterop.AndroidView
 import com.sightline.app.data.OverlayStateHolder
+import androidx.compose.ui.draw.alpha
 import com.sightline.app.lab.BorderRenderer
 import com.sightline.app.lab.BorderStyle
 import com.sightline.app.lab.CaptionFont
@@ -207,11 +208,11 @@ fun LabEditorScreen(
         }
     }
 
-    LaunchedEffect(initialRecipe.sourceUri) {
+    LaunchedEffect(initialRecipe.sourceUri, initialRecipe.rawDngPath) {
         withContext(Dispatchers.IO) {
             val uri = Uri.parse(initialRecipe.sourceUri)
             val exif = ExifPreserver.readSummary(context, uri)
-            val bmp = ExifPreserver.decodeUprightBitmap(context, uri, maxEdge = 1440)
+            val bmp = ExifPreserver.decodeUprightBitmap(context, uri, maxEdge = 1440, rawDngPath = initialRecipe.rawDngPath)
             withContext(Dispatchers.Main) {
                 exifSummary = exif
                 previewBitmap = bmp
@@ -267,13 +268,18 @@ fun LabEditorScreen(
         }
     }
 
+    val hasSeeFrame = remember(recipe.beforeFramePath) {
+        (recipe.beforeFramePath ?: OverlayStateHolder.state.value.beforeScanPath)
+            ?.let { java.io.File(it).exists() } == true
+    }
+
     fun exportPhoto(asSeeTakeCard: Boolean = false) {
         if (isExporting) return
         isExporting = true
         scope.launch {
             val resultUri = withContext(Dispatchers.IO) {
                 val uri = Uri.parse(recipe.sourceUri)
-                val fullSrc = ExifPreserver.decodeUprightBitmap(context, uri, maxEdge = 4096)
+                val fullSrc = ExifPreserver.decodeUprightBitmap(context, uri, maxEdge = 4096, rawDngPath = recipe.rawDngPath)
                     ?: return@withContext null
                 val developed = GlLabRenderer.renderOffscreen(context, fullSrc, recipe, activeLut)
                 val finalBmp = if (asSeeTakeCard) {
@@ -282,7 +288,8 @@ fun LabEditorScreen(
                     val card = SeeTakeCardRenderer.renderCard(
                         beforeWide = beforeBmp,
                         afterShot = developed,
-                        targetBox = OverlayStateHolder.state.value.activeManualFrame?.box
+                        targetBox = recipe.beforeFrameBox
+                            ?: OverlayStateHolder.state.value.activeManualFrame?.box
                             ?: OverlayStateHolder.state.value.coaching.trackedBox
                     )
                     if (beforeBmp !== fullSrc) beforeBmp.recycle()
@@ -377,7 +384,8 @@ fun LabEditorScreen(
                         .clip(RoundedCornerShape(22.dp))
                         .background(SightlineColors.SurfaceMid)
                         .border(1.dp, SightlineColors.Hairline, RoundedCornerShape(22.dp))
-                        .pressScaleClickable(enabled = !isExporting) { exportPhoto(asSeeTakeCard = true) }
+                        .alpha(if (hasSeeFrame) 1f else 0.4f)
+                        .pressScaleClickable(enabled = !isExporting && hasSeeFrame) { exportPhoto(asSeeTakeCard = true) }
                         .padding(horizontal = 12.dp),
                     verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.spacedBy(5.dp)
@@ -448,6 +456,9 @@ fun LabEditorScreen(
             else -> if (hasCustomCaption) 6.dp else (11f * frameScale).dp
         }
         val canDragLeak = activeTab == LabTab.FX && recipe.adjustments.lightLeak > 0.01f
+        val hasRaw = remember(recipe.rawDngPath) {
+            recipe.rawDngPath?.let { File(it).exists() } == true
+        }
 
         Box(
             modifier = Modifier
@@ -644,6 +655,23 @@ fun LabEditorScreen(
                 }
             }
 
+            if (hasRaw && !compareOriginal) {
+                Box(
+                    modifier = Modifier
+                        .align(Alignment.TopStart)
+                        .padding(12.dp)
+                        .clip(RoundedCornerShape(8.dp))
+                        .background(Color(0xCC090908))
+                        .border(1.dp, SightlineColors.FilmAmber.copy(alpha = 0.6f), RoundedCornerShape(8.dp))
+                        .padding(horizontal = 8.dp, vertical = 4.dp)
+                ) {
+                    Text(
+                        text = "DNG RAW",
+                        style = SightlineTypography.monoMeta(9.5.sp, SightlineColors.FilmAmber, FontWeight.Bold)
+                    )
+                }
+            }
+
             if (compareOriginal) {
                 Box(
                     modifier = Modifier
@@ -725,6 +753,62 @@ fun LabEditorScreen(
                                     selected = selected,
                                     onClick = { pushEdit(recipe.copy(look = preset, customLutPath = null)) }
                                 )
+                            }
+                            if (recipe.look != FilmLookPreset.NONE && recipe.customLutPath == null) {
+                                Column(
+                                    modifier = Modifier
+                                        .width(78.dp)
+                                        .height(106.dp)
+                                        .clip(RoundedCornerShape(12.dp))
+                                        .background(SightlineColors.SurfaceHigh)
+                                        .border(1.dp, SightlineColors.FilmAmber.copy(alpha = 0.55f), RoundedCornerShape(12.dp))
+                                        .pressScaleClickable {
+                                            val decomposed = LutGenerator.decomposePresetToAdjustments(recipe.look)
+                                            pushEdit(
+                                                recipe.copy(
+                                                    look = FilmLookPreset.NONE,
+                                                    customLutPath = null,
+                                                    adjustments = decomposed.copy(
+                                                        grain = recipe.adjustments.grain,
+                                                        grainSize = recipe.adjustments.grainSize,
+                                                        halation = recipe.adjustments.halation,
+                                                        halationRadius = recipe.adjustments.halationRadius,
+                                                        bloom = recipe.adjustments.bloom,
+                                                        lightLeak = recipe.adjustments.lightLeak,
+                                                        leakX = recipe.adjustments.leakX,
+                                                        leakY = recipe.adjustments.leakY,
+                                                        leakWarmth = recipe.adjustments.leakWarmth,
+                                                        dustScratches = recipe.adjustments.dustScratches,
+                                                        motionBlur = recipe.adjustments.motionBlur,
+                                                        motionAngleDeg = recipe.adjustments.motionAngleDeg,
+                                                        aberration = recipe.adjustments.aberration,
+                                                        vignette = recipe.adjustments.vignette
+                                                    )
+                                                )
+                                            )
+                                            activeTab = LabTab.ADJUST
+                                        }
+                                        .padding(8.dp),
+                                    verticalArrangement = Arrangement.Center,
+                                    horizontalAlignment = Alignment.CenterHorizontally
+                                ) {
+                                    Icon(
+                                        imageVector = SightlineIcons.Sliders,
+                                        contentDescription = "Edit Look Sliders",
+                                        tint = SightlineColors.FilmAmber,
+                                        modifier = Modifier.size(20.dp)
+                                    )
+                                    Spacer(modifier = Modifier.height(6.dp))
+                                    Text(
+                                        text = "EDIT",
+                                        style = SightlineTypography.monoMeta(10.sp, SightlineColors.FilmAmber, FontWeight.Bold)
+                                    )
+                                    Text(
+                                        text = "Sliders",
+                                        fontSize = 10.sp,
+                                        color = SightlineColors.Ivory
+                                    )
+                                }
                             }
                             Column(
                                 modifier = Modifier
@@ -1381,96 +1465,5 @@ private fun BorderMiniCard(
             color = if (selected) SightlineColors.FilmAmber else SightlineColors.Ivory,
             maxLines = 1
         )
-    }
-}
-
-private fun hslChipColor(band: HslBand): Color = when (band) {
-    HslBand.RED -> Color(0xFFE05252)
-    HslBand.ORANGE -> Color(0xFFE88D38)
-    HslBand.YELLOW -> Color(0xFFE8C840)
-    HslBand.GREEN -> Color(0xFF4ADE80)
-    HslBand.AQUA -> Color(0xFF38BDF8)
-    HslBand.BLUE -> Color(0xFF60A5FA)
-    HslBand.PURPLE -> Color(0xFFA78BFA)
-    HslBand.MAGENTA -> Color(0xFFF472B6)
-}
-
-@Composable
-private fun ColorGradingWheelCanvas(
-    wheel: ColorGradeWheel,
-    onWheelChange: (ColorGradeWheel) -> Unit
-) {
-    val wheelSize = 108.dp
-    Canvas(
-        modifier = Modifier
-            .size(wheelSize)
-            .clip(CircleShape)
-            .pointerInput(wheel) {
-                detectTapGestures(
-                    onDoubleTap = { onWheelChange(wheel.copy(hueDeg = 0f, sat = 0f)) }
-                )
-            }
-            .pointerInput(wheel) {
-                detectDragGestures { change, _ ->
-                    change.consume()
-                    val cx = size.width * 0.5f
-                    val cy = size.height * 0.5f
-                    val r = (minOf(size.width, size.height) * 0.46f).coerceAtLeast(1f)
-                    val dx = change.position.x - cx
-                    val dy = change.position.y - cy
-                    val dist = hypot(dx.toDouble(), dy.toDouble()).toFloat()
-                    val sat = (dist / r).coerceIn(0f, 1f)
-                    val deg = ((atan2(dy.toDouble(), dx.toDouble()) * 180.0 / PI).toFloat() + 360f) % 360f
-                    onWheelChange(wheel.copy(hueDeg = deg, sat = sat))
-                }
-            }
-    ) {
-        val cx = size.width * 0.5f
-        val cy = size.height * 0.5f
-        val radius = minOf(size.width, size.height) * 0.48f
-
-        // Chromatic sweep ring + soft neutral core
-        drawCircle(
-            brush = Brush.sweepGradient(
-                listOf(
-                    Color(0xFFE55B5B),
-                    Color(0xFFE8A838),
-                    Color(0xFFE6DC50),
-                    Color(0xFF4ADE80),
-                    Color(0xFF38BDF8),
-                    Color(0xFF60A5FA),
-                    Color(0xFFC084FC),
-                    Color(0xFFE55B5B)
-                ),
-                center = Offset(cx, cy)
-            ),
-            radius = radius,
-            center = Offset(cx, cy)
-        )
-        drawCircle(
-            brush = Brush.radialGradient(
-                colors = listOf(Color(0xFF1A1917), Color(0xCC1A1917), Color.Transparent),
-                center = Offset(cx, cy),
-                radius = radius
-            ),
-            radius = radius,
-            center = Offset(cx, cy)
-        )
-        drawCircle(
-            color = Color(0x44FFFFFF),
-            radius = radius,
-            center = Offset(cx, cy),
-            style = Stroke(width = 1.dp.toPx())
-        )
-        // Center crosshair
-        drawCircle(Color(0x66FFFFFF), radius = 2.dp.toPx(), center = Offset(cx, cy))
-
-        // Active grade puck
-        val rad = Math.toRadians(wheel.hueDeg.toDouble())
-        val px = cx + (cos(rad) * wheel.sat.coerceIn(0f, 1f) * radius * 0.92f).toFloat()
-        val py = cy + (sin(rad) * wheel.sat.coerceIn(0f, 1f) * radius * 0.92f).toFloat()
-        drawLine(Color(0xAAFFFFFF), Offset(cx, cy), Offset(px, py), strokeWidth = 1.2.dp.toPx())
-        drawCircle(Color(0xFF090908), radius = 7.dp.toPx(), center = Offset(px, py))
-        drawCircle(Color(0xFFFFD60A), radius = 5.5.dp.toPx(), center = Offset(px, py), style = Stroke(2.dp.toPx()))
     }
 }

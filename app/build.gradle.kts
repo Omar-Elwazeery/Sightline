@@ -86,6 +86,7 @@ dependencies {
     implementation(libs.mlkit.image.labeling)
     implementation(libs.mlkit.objectdetection)
     implementation(libs.mlkit.pose.detection)
+    implementation(libs.mlkit.segmentation.selfie)
     implementation(libs.androidx.exifinterface)
     implementation(libs.androidx.camera.core)
     implementation(libs.androidx.camera.camera2)

@@ -86,4 +86,20 @@ class LutGeneratorTest {
         assertEquals(9, reparsed.size)
         assertEquals(9 * 9 * 9 * 3, reparsed.rgbBytes.size)
     }
+
+    @Test
+    fun allBuiltInPresetsDecomposeIntoValidDistinctEditableSliders() {
+        val identity = LabAdjustments()
+        assertEquals(identity, LutGenerator.decomposePresetToAdjustments(FilmLookPreset.NONE))
+        val nonNone = FilmLookPreset.entries.filter { it != FilmLookPreset.NONE }
+        val recipes = nonNone.map { LutGenerator.decomposePresetToAdjustments(it) }
+        assertTrue("Every film stock must decompose to non-identity sliders", recipes.all { it != identity })
+        assertEquals("Every film stock must decompose to a distinct recipe", nonNone.size, recipes.toSet().size)
+        for (adj in recipes) {
+            assertTrue(adj.exposure in -2f..2f)
+            assertTrue(adj.contrast in -1f..1f)
+            assertTrue(adj.saturation in -1f..1f)
+            assertTrue(adj.fade in 0f..1f)
+        }
+    }
 }

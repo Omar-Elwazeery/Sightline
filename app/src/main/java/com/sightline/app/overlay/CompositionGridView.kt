@@ -617,7 +617,23 @@ class CompositionGridView(context: Context) : View(context) {
         val feedbackMap = state.poseResult?.segments?.associateBy { it.segmentId } ?: emptyMap()
         val isLocked = state.poseResult?.isLocked == true
 
-        // Draw partner silhouette first at slightly softer depth opacity for Couples poses
+        // Draw extra group figures & partner silhouette first at slightly softer depth opacity
+        for (extra in template.extraFigures) {
+            if (extra.joints.isEmpty()) continue
+            drawFigureContour(
+                canvas = canvas,
+                rawJoints = extra.joints,
+                segments = extra.silhouetteSegments.ifEmpty { template.silhouetteSegments },
+                headRadiusNorm = extra.headRadius,
+                feedbackMap = emptyMap(),
+                isLocked = isLocked,
+                alpha = (baseAlpha * 0.72f).toInt().coerceIn(28, 210),
+                fw = fw,
+                fh = fh,
+                rot = rot
+            )
+        }
+
         val partnerJoints = template.partnerJoints
         if (partnerJoints != null && partnerJoints.isNotEmpty()) {
             drawFigureContour(

@@ -251,7 +251,15 @@ object OverlayStateHolder {
     }
 
     fun setBeforeScanPath(path: String?) {
-        _state.update { it.copy(beforeScanPath = path) }
+        _state.update { it.copy(beforeScanPath = path, beforeScanBox = null) }
+    }
+
+    fun setBeforeScan(path: String?, box: com.sightline.app.domain.NormBox?) {
+        _state.update { it.copy(beforeScanPath = path, beforeScanBox = box) }
+    }
+
+    fun setBeforeScanBox(box: com.sightline.app.domain.NormBox?) {
+        _state.update { it.copy(beforeScanBox = box) }
     }
 
     fun pinSubjectAt(point: NormPoint) {

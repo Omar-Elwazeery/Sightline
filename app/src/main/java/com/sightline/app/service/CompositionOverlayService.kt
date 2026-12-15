@@ -14,11 +14,13 @@ import android.content.IntentFilter
 import android.content.pm.ServiceInfo
 import android.graphics.PixelFormat
 import android.graphics.Point
+import android.hardware.display.DisplayManager
 import android.media.projection.MediaProjectionManager
 import android.os.Build
 import android.os.IBinder
 import android.provider.Settings
 import android.service.quicksettings.TileService
+import android.view.Display
 import android.view.Gravity
 import android.view.View
 import android.view.WindowManager
@@ -228,6 +230,23 @@ class CompositionOverlayService : Service() {
                 if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
                     layoutInDisplayCutoutMode =
                         WindowManager.LayoutParams.LAYOUT_IN_DISPLAY_CUTOUT_MODE_SHORT_EDGES
+                }
+                runCatching {
+                    val dm = getSystemService(Context.DISPLAY_SERVICE) as? DisplayManager
+                    val defaultDisplay = dm?.getDisplay(Display.DEFAULT_DISPLAY)
+                    if (defaultDisplay != null) {
+                        val currentMode = defaultDisplay.mode
+                        val bestMode = defaultDisplay.supportedModes
+                            .filter {
+                                it.physicalWidth == currentMode.physicalWidth &&
+                                    it.physicalHeight == currentMode.physicalHeight
+                            }
+                            .maxByOrNull { it.refreshRate }
+                        if (bestMode != null) {
+                            preferredDisplayModeId = bestMode.modeId
+                            preferredRefreshRate = bestMode.refreshRate
+                        }
+                    }
                 }
             }
             gridView = grid

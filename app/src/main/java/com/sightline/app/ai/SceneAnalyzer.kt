@@ -19,6 +19,9 @@ import com.google.mlkit.vision.pose.PoseDetection
 import com.google.mlkit.vision.pose.PoseDetector
 import com.google.mlkit.vision.pose.PoseLandmark
 import com.google.mlkit.vision.pose.defaults.PoseDetectorOptions
+import com.google.mlkit.vision.segmentation.Segmentation
+import com.google.mlkit.vision.segmentation.Segmenter
+import com.google.mlkit.vision.segmentation.selfie.SelfieSegmenterOptions
 import com.sightline.app.data.PoseCatalog
 import com.sightline.app.domain.CoachMode
 import com.sightline.app.domain.CoachStatus
@@ -27,6 +30,7 @@ import com.sightline.app.domain.CompositionGeometry
 import com.sightline.app.domain.CompositionRule
 import com.sightline.app.domain.GuideTransform
 import com.sightline.app.domain.HuntRecommendation
+import com.sightline.app.domain.NormBox
 import com.sightline.app.domain.NormPoint
 import com.sightline.app.domain.OrientationMath
 import com.sightline.app.domain.OverlayState
@@ -64,6 +68,7 @@ class SceneAnalyzer {
     private var objectDetector: ObjectDetector? = null
     private var imageLabeler: ImageLabeler? = null
     private var poseDetector: PoseDetector? = null
+    private var selfieSegmenter: Segmenter? = null
     private val coach = FramingCoachEngine()
     private val patchTracker = PatchSubjectTracker()
     private val boundsSmoother = ViewfinderBoundsSmoother()
@@ -76,6 +81,8 @@ class SceneAnalyzer {
     private var lastMaskW: Int = 0
     private var lastMaskH: Int = 0
     private var cachedMask: BooleanArray? = null
+    private var rotLumaBuf: ByteArray = ByteArray(0)
+    private var rotPixelsBuf: IntArray = IntArray(0)
     private var frameCounter: Int = 0
     private var cachedLabels: List<ImageLabel> = emptyList()
 
@@ -121,6 +128,8 @@ class SceneAnalyzer {
         imageLabeler = null
         poseDetector?.close()
         poseDetector = null
+        selfieSegmenter?.close()
+        selfieSegmenter = null
         cachedMask = null
         coach.reset()
         patchTracker.clear()
@@ -142,7 +151,8 @@ class SceneAnalyzer {
         pendingPinPoint: NormPoint? = null,
         repinDirectedPoint: NormPoint? = null,
         selectedHuntCandidate: HuntRecommendation? = null,
-        capturePxPerDp: Float? = null
+        capturePxPerDp: Float? = null,
+        skipDetectorsWhenLocked: Boolean = false
     ): AnalysisOutput {
         val cropW = cropBitmap.width
         val cropH = cropBitmap.height
@@ -193,6 +203,33 @@ class SceneAnalyzer {
             uprightTap == null && patchTracker.isActive && uprightPixels.isNotEmpty() ->
                 patchTracker.track(uprightPixels, uprightW, uprightH)
             else -> null
+        }
+
+        // Fast-path during locked moving-subject tracking: skip all ML Kit detectors & CountDownLatch!
+        if (skipDetectorsWhenLocked &&
+            uprightTap == null &&
+            uprightRepin == null &&
+            selectedHuntCandidate == null &&
+            currentState.pendingHuntNonce == lastHuntNonce
+        ) {
+            val fastCoaching = coach.evaluate(
+                coachMode = currentState.coachMode,
+                scene = SceneFeatures(),
+                horizonTiltDegrees = currentState.horizonTiltDegrees,
+                clearPinNonce = currentState.clearPinNonce,
+                pinnedPatchBox = trackedPatchUpright,
+                isPatchTrackerActive = patchTracker.isActive,
+                activeManualFrame = currentState.activeManualFrame
+            )
+            return AnalysisOutput(
+                coaching = fastCoaching,
+                vanishingX = currentState.vanishingPointX,
+                vanishingY = currentState.vanishingPointY,
+                detectedBounds = null,
+                deviceRot = deviceRot,
+                patchScore = patchTracker.lastScore,
+                patchMargin = patchTracker.lastMargin
+            )
         }
 
         // Build guide & HUD exclusion masks directly in viewer-upright coordinates
@@ -333,13 +370,19 @@ class SceneAnalyzer {
                 } else {
                     deferredHuntFrames = 0
                     lastHuntNonce = currentState.pendingHuntNonce
+                    val (fgMask, fgW, fgH) = runOnDemandSegmentation(inputImage)
+                    val saliency = SaliencyMapExtractor.extract(uprightLuma, uprightPixels, uprightW, uprightH)
                     val found = WholeFrameHunter.huntTopCandidates(
                         luma = uprightLuma,
                         argb = uprightPixels,
                         width = uprightW,
                         height = uprightH,
                         scene = sceneFeatures,
-                        maxCandidates = 3
+                        maxCandidates = 3,
+                        saliencyMap = saliency,
+                        foregroundMask = fgMask,
+                        maskWidth = fgW,
+                        maskHeight = fgH
                     )
                     freshHuntCandidates = found
                     found.firstOrNull()?.also { rec ->
@@ -410,9 +453,14 @@ class SceneAnalyzer {
     }
 
     private fun rotatePixelsToUpright(src: IntArray, w: Int, h: Int, rot: Int): IntArray {
-        return when (rot) {
+        if (rot == 0) return src
+        val total = w * h
+        if (rotPixelsBuf.size != total) {
+            rotPixelsBuf = IntArray(total)
+        }
+        val out = rotPixelsBuf
+        when (rot) {
             90 -> {
-                val out = IntArray(w * h)
                 for (v in 0 until w) {
                     val sx = w - 1 - v
                     val dstRow = v * h
@@ -420,34 +468,33 @@ class SceneAnalyzer {
                         out[dstRow + u] = src[u * w + sx]
                     }
                 }
-                out
             }
             270 -> {
-                val out = IntArray(w * h)
                 for (v in 0 until w) {
                     val dstRow = v * h
                     for (u in 0 until h) {
                         out[dstRow + u] = src[(h - 1 - u) * w + v]
                     }
                 }
-                out
             }
             180 -> {
-                val out = IntArray(w * h)
-                val total = w * h
                 for (i in 0 until total) {
                     out[i] = src[total - 1 - i]
                 }
-                out
             }
-            else -> src
         }
+        return out
     }
 
     private fun rotateLumaToUpright(src: ByteArray, w: Int, h: Int, rot: Int): Triple<ByteArray, Int, Int> {
+        if (rot == 0) return Triple(src, w, h)
+        val total = w * h
+        if (rotLumaBuf.size != total) {
+            rotLumaBuf = ByteArray(total)
+        }
+        val out = rotLumaBuf
         return when (rot) {
             90 -> {
-                val out = ByteArray(w * h)
                 for (v in 0 until w) {
                     val sx = w - 1 - v
                     val dstRow = v * h
@@ -458,7 +505,6 @@ class SceneAnalyzer {
                 Triple(out, h, w)
             }
             270 -> {
-                val out = ByteArray(w * h)
                 for (v in 0 until w) {
                     val dstRow = v * h
                     for (u in 0 until h) {
@@ -468,8 +514,6 @@ class SceneAnalyzer {
                 Triple(out, h, w)
             }
             180 -> {
-                val out = ByteArray(w * h)
-                val total = w * h
                 for (i in 0 until total) {
                     out[i] = src[total - 1 - i]
                 }
@@ -511,6 +555,41 @@ class SceneAnalyzer {
             lastMaskW = uprightW
             lastMaskH = uprightH
         }
+    }
+
+    @Synchronized
+    private fun ensureSelfieSegmenter(): Segmenter {
+        return selfieSegmenter ?: Segmentation.getClient(
+            SelfieSegmenterOptions.Builder()
+                .setDetectorMode(SelfieSegmenterOptions.SINGLE_IMAGE_MODE)
+                .enableRawSizeMask()
+                .build()
+        ).also { selfieSegmenter = it }
+    }
+
+    private fun runOnDemandSegmentation(inputImage: InputImage): Triple<FloatArray?, Int, Int> {
+        return runCatching {
+            val seg = ensureSelfieSegmenter()
+            var maskFloats: FloatArray? = null
+            var mw = 0
+            var mh = 0
+            val segLatch = CountDownLatch(1)
+            seg.process(inputImage)
+                .addOnSuccessListener { mask ->
+                    mw = mask.width
+                    mh = mask.height
+                    val buf = mask.buffer
+                    buf.rewind()
+                    val arr = FloatArray(mw * mh)
+                    for (i in arr.indices) {
+                        arr[i] = buf.float
+                    }
+                    maskFloats = arr
+                }
+                .addOnCompleteListener { segLatch.countDown() }
+            segLatch.await(320L, TimeUnit.MILLISECONDS)
+            Triple(maskFloats, mw, mh)
+        }.getOrDefault(Triple(null, 0, 0))
     }
 
     @Synchronized

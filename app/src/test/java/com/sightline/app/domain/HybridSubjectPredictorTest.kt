@@ -32,21 +32,21 @@ class HybridSubjectPredictorTest {
         predictor.onVisualAnchor(NormPoint(0.50f, 0.50f), null, nowMs = 1000L)
         predictor.onGyroDelta(dx = 0.10f, dy = 0f, nowMs = 1050L)
 
-        // Visual anchor reports 0.52 (drift was 0.08). Moving alpha=0.65 -> 0.60 + 0.65*(0.52 - 0.60) = 0.548
+        // Visual anchor reports 0.52 (drift was 0.08). Moving alpha=0.32 -> 0.60 + 0.32*(0.52 - 0.60) = 0.5744
         val corrected = predictor.onVisualAnchor(NormPoint(0.52f, 0.50f), null, nowMs = 1450L, isSteady = false)
-        assertEquals(0.548f, corrected.point!!.x, 1e-3f)
+        assertEquals(0.5744f, corrected.point!!.x, 1e-3f)
     }
 
     @Test
-    fun stopsExtrapolatingAfter400MsWithoutVisualAnchor() {
+    fun stopsExtrapolatingAfter1200MsWithoutVisualAnchor() {
         val predictor = HybridSubjectPredictor()
         predictor.onVisualAnchor(NormPoint(0.50f, 0.50f), null, nowMs = 1000L)
-        assertNotNull(predictor.onGyroDelta(dx = 0.01f, dy = 0f, nowMs = 1350L))
-        assertNull(predictor.onGyroDelta(dx = 0.01f, dy = 0f, nowMs = 1450L))
+        assertNotNull(predictor.onGyroDelta(dx = 0.01f, dy = 0f, nowMs = 2100L))
+        assertNull(predictor.onGyroDelta(dx = 0.01f, dy = 0f, nowMs = 2300L))
     }
 
     @Test
-    fun directedTargetExtrapolatesBeyond400MsAndCapsAt2200Ms() {
+    fun directedTargetExtrapolatesBeyond1200MsAndCapsAt3500Ms() {
         val predictor = HybridSubjectPredictor()
         predictor.onVisualAnchor(
             point = NormPoint(0.50f, 0.50f),
@@ -54,12 +54,12 @@ class HybridSubjectPredictorTest {
             nowMs = 1000L,
             isDirectedTarget = true
         )
-        val midPan = predictor.onGyroDelta(dx = 0.08f, dy = -0.05f, nowMs = 2000L)
+        val midPan = predictor.onGyroDelta(dx = 0.08f, dy = -0.05f, nowMs = 3000L)
         assertNotNull(midPan)
         assertEquals(0.58f, midPan!!.point!!.x, 1e-4f)
         assertEquals(0.45f, midPan.point!!.y, 1e-4f)
 
-        assertNull(predictor.onGyroDelta(dx = 0.01f, dy = 0f, nowMs = 3300L))
+        assertNull(predictor.onGyroDelta(dx = 0.01f, dy = 0f, nowMs = 4600L))
     }
 
     @Test

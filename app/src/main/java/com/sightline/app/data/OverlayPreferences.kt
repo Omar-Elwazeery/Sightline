@@ -86,6 +86,12 @@ class OverlayPreferences(context: Context) {
         prefs.edit().putFloat(KEY_POSE_OPACITY, opacity.coerceIn(0.2f, 0.85f)).apply()
     }
 
+    fun loadCropZoomEnabled(): Boolean = prefs.getBoolean(KEY_CROP_ZOOM, false)
+
+    fun saveCropZoomEnabled(enabled: Boolean) {
+        prefs.edit().putBoolean(KEY_CROP_ZOOM, enabled).apply()
+    }
+
     fun saveGhostMode(enabled: Boolean) {
         prefs.edit().putBoolean(KEY_GHOST_MODE, enabled).apply()
     }
@@ -127,6 +133,7 @@ class OverlayPreferences(context: Context) {
         private const val KEY_ACTIVE_POSE_ID = "active_pose_id"
         private const val KEY_POSE_OPACITY = "pose_opacity"
         private const val KEY_GHOST_MODE = "ghost_mode"
+        private const val KEY_CROP_ZOOM = "pro_cam_crop_zoom"
         private const val KEY_XPAN_MATTE = "show_xpan_matte"
     }
 }

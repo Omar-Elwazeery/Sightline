@@ -244,6 +244,8 @@ data class OverlayState(
     val poseTransform: PoseTransform = PoseTransform(),
     val poseResult: PoseMatchResult? = null,
     val beforeScanPath: String? = null,
+    /** Chosen scan target box, in the coordinates of the saved before-scan frame. */
+    val beforeScanBox: NormBox? = null,
     val isDeviceSteady: Boolean = true,
     val userLockedRule: Boolean = false,
     val ghostMode: Boolean = true,

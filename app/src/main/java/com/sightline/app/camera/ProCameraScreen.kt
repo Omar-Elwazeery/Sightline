@@ -61,7 +61,6 @@ import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.graphicsLayer
-import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
@@ -74,8 +73,10 @@ import androidx.compose.ui.unit.sp
 import androidx.compose.ui.viewinterop.AndroidView
 import androidx.core.content.ContextCompat
 import androidx.lifecycle.compose.LocalLifecycleOwner
+import com.sightline.app.ai.FramingCoachEngine
 import com.sightline.app.ai.PoseSuggestion
 import com.sightline.app.data.PoseCatalog
+import com.sightline.app.domain.AttitudeRayProjector
 import com.sightline.app.domain.CoachMode
 import com.sightline.app.domain.CoachStatus
 import com.sightline.app.domain.CoachingInstruction
@@ -83,6 +84,7 @@ import com.sightline.app.domain.CompositionRule
 import com.sightline.app.domain.HuntRecommendation
 import com.sightline.app.domain.HybridSubjectPredictor
 import com.sightline.app.domain.ManualFrameTarget
+import com.sightline.app.domain.NormBox
 import com.sightline.app.domain.NormPoint
 import com.sightline.app.domain.OverlayState
 import com.sightline.app.domain.PoseCategory
@@ -92,9 +94,9 @@ import com.sightline.app.lab.FilmLookPreset
 import com.sightline.app.lab.LutGenerator
 import com.sightline.app.overlay.CompositionGridView
 import com.sightline.app.overlay.ManualFrameOverlayView
+import com.sightline.app.sensor.AttitudeTracker
 import com.sightline.app.sensor.GyroMotionTracker
 import com.sightline.app.sensor.HorizonLevelTracker
-import com.sightline.app.ui.components.PrecisionDialSlider
 import com.sightline.app.ui.components.TactileIconButton
 import com.sightline.app.ui.components.pressScaleClickable
 import com.sightline.app.ui.icons.SightlineIcons
@@ -103,41 +105,26 @@ import com.sightline.app.ui.theme.SightlineTypography
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
+import android.os.SystemClock
+import com.sightline.app.domain.AimLockGate
+import com.sightline.app.data.OverlayStateHolder
+import com.sightline.app.data.OverlayPreferences
 import kotlin.math.abs
 import kotlin.math.exp
 import kotlin.math.hypot
 import kotlin.math.roundToInt
 
-private enum class ExposureTab(val label: String) {
-    AUTO("AUTO"),
-    SHUTTER("SHUTTER"),
-    ISO("ISO"),
-    EV("EV")
+private enum class AimLockState {
+    IDLE,
+    SCANNING,
+    LOCKED
 }
-
-private val SHUTTER_STOPS: List<Pair<String, Long>> = listOf(
-    "1/4000" to 250_000L,
-    "1/2000" to 500_000L,
-    "1/1000" to 1_000_000L,
-    "1/500" to 2_000_000L,
-    "1/250" to 4_000_000L,
-    "1/125" to 8_000_000L,
-    "1/60" to 16_666_666L,
-    "1/30" to 33_333_333L,
-    "1/15" to 66_666_666L,
-    "1/8" to 125_000_000L,
-    "1/4" to 250_000_000L,
-    "1/2" to 500_000_000L,
-    "1s" to 1_000_000_000L
-)
-
-private val ISO_STOPS: List<Int> = listOf(50, 100, 200, 400, 800, 1600, 3200, 6400)
 
 @Composable
 fun ProCameraScreen(
     onOpenDarkroom: () -> Unit = {},
     onOpenOverlayHub: () -> Unit = {},
-    onCapturedPhoto: (Uri, FilmLookPreset) -> Unit
+    onCapturedPhoto: (Uri, FilmLookPreset, String?) -> Unit
 ) {
     val context = LocalContext.current
     val lifecycleOwner = LocalLifecycleOwner.current
@@ -256,7 +243,7 @@ fun ProCameraScreen(
     var timerJob by remember { mutableStateOf<Job?>(null) }
     var shutterFlash by remember { mutableStateOf(false) }
 
-    var selectedLook by remember { mutableStateOf(FilmLookPreset.DAYLIGHT_400) }
+    var selectedLook by remember { mutableStateOf(FilmLookPreset.NONE) }
     var coachMode by remember { mutableStateOf(CoachMode.AUTO) }
     var showBoxOverlay by remember { mutableStateOf(false) }
     var activeManualFrame by remember { mutableStateOf<ManualFrameTarget?>(null) }
@@ -281,6 +268,88 @@ fun ProCameraScreen(
     var coaching by remember { mutableStateOf(CoachingInstruction(headline = "Point at subject")) }
     var poseResult by remember { mutableStateOf<com.sightline.app.domain.PoseMatchResult?>(null) }
     val subjectPredictor = remember { HybridSubjectPredictor() }
+    val attitudeProjector = remember { AttitudeRayProjector() }
+    var hasAttitudeSensor by remember { mutableStateOf(false) }
+    // Written at sensor rate: plain holder, not Compose state (avoids recomposition churn).
+    val latestQuatRef = remember { arrayOf(AttitudeRayProjector.Quaternion.IDENTITY) }
+    val aimLockGate = remember { AimLockGate() }
+    var aimLockState by remember { mutableStateOf(AimLockState.IDLE) }
+    var lockIsMovingSubject by remember { mutableStateOf(false) }
+    var lockTargetPoint by remember { mutableStateOf(NormPoint(0.5f, 0.5f)) }
+    var lockSuggestedZoom by remember { mutableStateOf<Float?>(null) }
+    var lockModeTag by remember { mutableStateOf("Hunt") }
+
+    fun currentFovPair(): Pair<Float, Float> = AttitudeRayProjector.computePortraitFovPair(
+        sensorWidthMm = capabilities.sensorWidthMm,
+        sensorHeightMm = capabilities.sensorHeightMm,
+        focalMm = capabilities.activeFocalMm,
+        zoomRatio = hardwareZoom
+    )
+
+    fun anchorAttitudeTarget(
+        pt: NormPoint,
+        box: NormBox?,
+        movingSubject: Boolean,
+        targetPt: NormPoint,
+        suggestedZoom: Float?,
+        modeTag: String
+    ) {
+        if (!hasAttitudeSensor) return
+        val (hFov, vFov) = currentFovPair()
+        attitudeProjector.anchor(pt, box, latestQuatRef[0], hFov, vFov, orientationDeg)
+        aimLockGate.reset()
+        lockIsMovingSubject = movingSubject
+        lockTargetPoint = targetPt
+        lockSuggestedZoom = suggestedZoom
+        lockModeTag = modeTag
+        aimLockState = AimLockState.LOCKED
+    }
+
+    val zoomPrefs = remember(context) { OverlayPreferences(context) }
+    var cropZoomEnabled by remember { mutableStateOf(zoomPrefs.loadCropZoomEnabled()) }
+
+    fun zoomDecisionFor(suggested: Float?): AutoZoomPolicy.Decision = AutoZoomPolicy.decide(
+        suggestedRatio = suggested,
+        stops = capabilities.zoomStops,
+        captureMp = capabilities.captureMegapixels,
+        cropZoomEnabled = cropZoomEnabled
+    )
+
+    /** Locked headline; also notices when the user tapped the crop zoom themselves. */
+    fun lockedZoomHeadline(decision: AutoZoomPolicy.Decision): String {
+        val display = activeBaseRatio * hardwareZoom
+        if (decision is AutoZoomPolicy.Decision.StepCloser && decision.cropRatio != null &&
+            activeBaseRatio <= 1.01f && display >= decision.cropRatio - 0.15f
+        ) {
+            val mp = capabilities.captureMegapixels / (display * display)
+            return "Take the shot · ${AutoZoomPolicy.formatMp(mp)} crop"
+        }
+        return AutoZoomPolicy.lockedHeadline(decision, zoomApplied = autoZoomCompleted)
+    }
+
+    /** Applies an optical lens switch or a main-camera crop. Returns true if zoom changed. */
+    fun applyAutoZoom(decision: AutoZoomPolicy.Decision): Boolean {
+        val curDisplay = activeBaseRatio * hardwareZoom
+        return when (decision) {
+            is AutoZoomPolicy.Decision.Optical -> {
+                val stop = decision.stop
+                if (abs(stop.ratio - curDisplay) < 0.14f) return false
+                pendingLensStopSwitch = stop
+                activeBaseRatio = if (stop.standaloneCameraId != null) stop.ratio else 1.0f
+                hardwareZoom = if (stop.standaloneCameraId != null) 1.0f else stop.ratio
+                lastZoomAtPin = activeBaseRatio * hardwareZoom
+                true
+            }
+            is AutoZoomPolicy.Decision.Crop -> {
+                // Crops only make sense on the main (1×) camera.
+                if (activeBaseRatio > 1.01f || abs(decision.ratio - curDisplay) < 0.14f) return false
+                hardwareZoom = decision.ratio.coerceIn(capabilities.minZoom, capabilities.maxZoom)
+                lastZoomAtPin = activeBaseRatio * hardwareZoom
+                true
+            }
+            else -> false
+        }
+    }
 
     // Tap-to-focus animated reticle state
     var focusPointPx by remember { mutableStateOf<Offset?>(null) }
@@ -320,6 +389,13 @@ fun ProCameraScreen(
         showBoxOverlay = false
         pendingAutoZoom = false
         autoZoomCompleted = false
+        aimLockState = AimLockState.IDLE
+        aimLockGate.reset()
+        // No active scan -> a later shot has no honest "SEE" frame.
+        OverlayStateHolder.setBeforeScan(null, null)
+        lockIsMovingSubject = false
+        lockSuggestedZoom = null
+        attitudeProjector.clear()
         subjectPredictor.reset()
         clearPinNonce++
         if (resetZoom) {
@@ -338,18 +414,44 @@ fun ProCameraScreen(
             onHuntCandidates = { found ->
                 huntCandidates = found
                 activeHuntIndex = 0
+                val first = found.firstOrNull()
+                if (first != null && hasAttitudeSensor) {
+                    anchorAttitudeTarget(
+                        pt = first.subjectPoint,
+                        box = first.box,
+                        movingSubject = first.styleTag == "Portrait",
+                        targetPt = NormPoint(0.5f, 0.5f),
+                        suggestedZoom = first.suggestedZoomRatio,
+                        modeTag = "Hunt"
+                    )
+                }
             },
             onAnalysis = { c, p, suggestions, _, _ ->
-                val needsStepCloser = c.status == CoachStatus.LOCKED &&
-                    !capabilities.hasOpticalTele &&
-                    (c.suggestedZoomRatio ?: 1f) >= 1.55f
+                if (aimLockState == AimLockState.LOCKED && attitudeProjector.isAnchored) {
+                    // In LOCKED 3D attitude mode: only gently nudge world ray if tracking a moving subject (Portrait/pin)
+                    if (lockIsMovingSubject && c.subjectPoint != null) {
+                        val (hFov, vFov) = currentFovPair()
+                        attitudeProjector.nudgeTowardVisual(
+                            visualPoint = c.subjectPoint,
+                            deviceQuat = latestQuatRef[0],
+                            hFovRad = hFov,
+                            vFovRad = vFov,
+                            deviceRotDeg = orientationDeg,
+                            weight = 0.22f
+                        )
+                    }
+                    return@ProCameraController
+                }
+                val analysisZoom = zoomDecisionFor(c.suggestedZoomRatio)
                 val adjustedCoaching = when {
-                    needsStepCloser -> c.copy(headline = "Locked · Step closer", suggestedZoomRatio = null)
+                    c.status == CoachStatus.LOCKED && analysisZoom != AutoZoomPolicy.Decision.None ->
+                        c.copy(
+                            headline = lockedZoomHeadline(analysisZoom),
+                            suggestedZoomRatio = if (autoZoomCompleted) null else analysisZoom.targetRatioOrNull()
+                        )
                     autoZoomCompleted && c.status == CoachStatus.LOCKED ->
                         c.copy(headline = "Take the shot", suggestedZoomRatio = null)
-                    !capabilities.hasOpticalTele && c.suggestedZoomRatio != null ->
-                        c.copy(suggestedZoomRatio = null)
-                    else -> c
+                    else -> c.copy(suggestedZoomRatio = analysisZoom.targetRatioOrNull())
                 }
                 coaching = adjustedCoaching
                 poseResult = p
@@ -365,18 +467,10 @@ fun ProCameraScreen(
                 )
                 gridViewRef?.updatePredictedSubject(pred.point, pred.box, fromGyro = false)
                 if (pendingAutoZoom && c.status == CoachStatus.LOCKED && c.suggestedZoomRatio != null) {
-                    val opticalStop = OpticalZoomStops.bestOpticalStopFor(c.suggestedZoomRatio, capabilities.zoomStops)
                     pendingAutoZoom = false
                     autoZoomCompleted = true
-                    if (opticalStop != null) {
-                        val curDisplay = activeBaseRatio * hardwareZoom
-                        if (abs(opticalStop.ratio - curDisplay) >= 0.14f) {
-                            pendingLensStopSwitch = opticalStop
-                            activeBaseRatio = if (opticalStop.standaloneCameraId != null) opticalStop.ratio else 1.0f
-                            hardwareZoom = if (opticalStop.standaloneCameraId != null) 1.0f else opticalStop.ratio
-                            lastZoomAtPin = activeBaseRatio * hardwareZoom
-                            repinRequest = ((repinRequest?.first ?: 0) + 1) to NormPoint(0.5f, 0.5f)
-                        }
+                    if (applyAutoZoom(analysisZoom)) {
+                        repinRequest = ((repinRequest?.first ?: 0) + 1) to NormPoint(0.5f, 0.5f)
                     }
                 }
             },
@@ -390,9 +484,9 @@ fun ProCameraScreen(
             delay(90)
             shutterFlash = false
         }
-        controller.capturePhoto(context.cacheDir) { uri ->
+        controller.capturePhoto(context.cacheDir) { uri, rawDngPath ->
             if (uri != null) {
-                onCapturedPhoto(uri, selectedLook)
+                onCapturedPhoto(uri, selectedLook, rawDngPath)
             }
         }
     }
@@ -426,6 +520,14 @@ fun ProCameraScreen(
             delay(1100L)
             focusReticleVisible = false
         }
+    }
+
+    LaunchedEffect(aimLockState, lockIsMovingSubject, hasAttitudeSensor) {
+        val lockActive = aimLockState == AimLockState.LOCKED && hasAttitudeSensor && attitudeProjector.isAnchored
+        controller.setStaticAttitudeLock(
+            lockedStatic = lockActive,
+            trackMovingPatchOnly = lockActive && lockIsMovingSubject
+        )
     }
 
     LaunchedEffect(pendingLensStopSwitch) {
@@ -552,19 +654,85 @@ fun ProCameraScreen(
             zoomFactorProvider = { coaching.suggestedZoomRatio ?: (activeBaseRatio * hardwareZoom) },
             onGyroDelta = { dx, dy, _, isSteady, nowMs ->
                 isGyroSteady = isSteady
-                val pred = subjectPredictor.onGyroDelta(dx, dy, nowMs)
-                if (pred != null) {
-                    gridViewRef?.updatePredictedSubject(pred.point, pred.box, fromGyro = true)
+                if (aimLockState != AimLockState.LOCKED || !attitudeProjector.isAnchored) {
+                    val pred = subjectPredictor.onGyroDelta(dx, dy, nowMs)
+                    if (pred != null) {
+                        gridViewRef?.updatePredictedSubject(pred.point, pred.box, fromGyro = true)
+                    }
                 }
             }
         )
+        val attitude = AttitudeTracker(context) { quat, _ ->
+            latestQuatRef[0] = quat
+            if (aimLockState == AimLockState.LOCKED && attitudeProjector.isAnchored) {
+                val (hFov, vFov) = currentFovPair()
+                val proj = attitudeProjector.project(quat, hFov, vFov, orientationDeg)
+                if (proj == null) {
+                    aimLockGate.reset()
+                    gridViewRef?.updatePredictedSubject(null, null, fromGyro = true)
+                    if (coaching.status != CoachStatus.SEARCHING || coaching.headline != "Subject out of view") {
+                        coaching = CoachingInstruction(
+                            status = CoachStatus.SEARCHING,
+                            headline = "Subject out of view",
+                            modeTag = lockModeTag,
+                            isSubjectPinned = true,
+                            suggestedRule = CompositionRule.CENTER_SYMMETRY
+                        )
+                    }
+                } else {
+                    gridViewRef?.updatePredictedSubject(proj.point, proj.box, fromGyro = true)
+                    val target = lockTargetPoint
+                    val dist = hypot((target.x - proj.point.x).toDouble(), (target.y - proj.point.y).toDouble()).toFloat()
+                    val progress = (1f - dist / 0.30f).coerceIn(0f, 1f)
+                    val zoomDecision = zoomDecisionFor(lockSuggestedZoom)
+                    // Hysteresis + 250 ms dwell: hand shake no longer flips Locked <-> Pan.
+                    val gate = aimLockGate.update(dist, tiltDeg, SystemClock.elapsedRealtime())
+                    if (gate.justEngaged) tickHaptic()
+                    val (status, headline) = when (gate.phase) {
+                        AimLockGate.Phase.ENGAGED -> CoachStatus.LOCKED to lockedZoomHeadline(zoomDecision)
+                        AimLockGate.Phase.SETTLING -> CoachStatus.ADJUST to "Hold steady…"
+                        AimLockGate.Phase.AIMING -> if (gate.levelBlocked) {
+                            CoachStatus.ADJUST to "Level phone"
+                        } else {
+                            CoachStatus.ADJUST to FramingCoachEngine.directionalMove(
+                                dx = target.x - proj.point.x,
+                                dy = target.y - proj.point.y
+                            )
+                        }
+                    }
+                    if (coaching.status != status || coaching.headline != headline || !coaching.isSubjectPinned) {
+                        coaching = CoachingInstruction(
+                            status = status,
+                            headline = headline,
+                            modeTag = lockModeTag,
+                            subjectPoint = proj.point,
+                            targetPoint = target,
+                            trackedBox = proj.box,
+                            isSubjectPinned = true,
+                            lockProgress = if (status == CoachStatus.LOCKED) 1f else progress,
+                            suggestedRule = CompositionRule.CENTER_SYMMETRY,
+                            suggestedZoomRatio = if (autoZoomCompleted) null else zoomDecision.targetRatioOrNull()
+                        )
+                    }
+                    if (pendingAutoZoom && status == CoachStatus.LOCKED) {
+                        pendingAutoZoom = false
+                        autoZoomCompleted = true
+                        applyAutoZoom(zoomDecision)
+                    }
+                }
+            }
+        }
+        hasAttitudeSensor = attitude.isAvailable
         horizon.start()
         gyro.start()
+        attitude.start()
         controller.start()
         onDispose {
             timerJob?.cancel()
             horizon.stop()
             gyro.stop()
+            attitude.stop()
+            attitudeProjector.clear()
             subjectPredictor.reset()
             controller.release()
         }
@@ -712,9 +880,16 @@ fun ProCameraScreen(
                 }
             }
             Row(
-                horizontalArrangement = Arrangement.spacedBy(6.dp),
+                horizontalArrangement = Arrangement.spacedBy(5.dp),
                 verticalAlignment = Alignment.CenterVertically
             ) {
+                if (capabilities.supportsRawDng) {
+                    QuickInstrumentPill(
+                        text = "RAW",
+                        active = capabilities.isRawDngEnabled,
+                        onClick = { controller.setRawDngEnabled(!capabilities.isRawDngEnabled) }
+                    )
+                }
                 QuickInstrumentPill(
                     text = captureAspect.label,
                     active = captureAspect != CaptureAspect.RATIO_3_4,
@@ -738,6 +913,19 @@ fun ProCameraScreen(
                         }
                     }
                 )
+                // Only on phones whose own lens list has no telephoto: allow crop zoom instead of "Step closer".
+                if (!capabilities.hasOpticalTele && AutoZoomPolicy.maxCropRatio(capabilities.captureMegapixels) >= 1.5f) {
+                    QuickInstrumentPill(
+                        text = "Crop",
+                        active = cropZoomEnabled,
+                        onClick = {
+                            cropZoomEnabled = !cropZoomEnabled
+                            zoomPrefs.saveCropZoomEnabled(cropZoomEnabled)
+                            autoZoomCompleted = false
+                            pendingAutoZoom = aimLockState == AimLockState.LOCKED
+                        }
+                    )
+                }
                 QuickInstrumentPill(
                     text = if (timerSeconds == 0) "Timer" else "${timerSeconds}s",
                     active = timerSeconds > 0,
@@ -826,6 +1014,28 @@ fun ProCameraScreen(
                                     return false
                                 }
 
+                                override fun onFling(
+                                    e1: MotionEvent?,
+                                    e2: MotionEvent,
+                                    velocityX: Float,
+                                    velocityY: Float
+                                ): Boolean {
+                                    if (touchCoachModeRef.value != CoachMode.POSE || e1 == null || isScaling) return false
+                                    val dx = e2.x - e1.x
+                                    val dy = e2.y - e1.y
+                                    if (abs(velocityX) > 1200f && abs(dx) > 110f && abs(dy) < 100f) {
+                                        activePoseId = if (dx < 0f) {
+                                            PoseCatalog.nextAfter(activePoseId).id
+                                        } else {
+                                            PoseCatalog.previousBefore(activePoseId).id
+                                        }
+                                        poseTransform = PoseTransform()
+                                        tickHaptic()
+                                        return true
+                                    }
+                                    return false
+                                }
+
                                 override fun onLongPress(e: MotionEvent) {
                                     if (touchCoachModeRef.value == CoachMode.POSE || isScaling) return
                                     didLongPress = true
@@ -845,6 +1055,29 @@ fun ProCameraScreen(
                                     focusNonce++
                                     controller.focusAt(nx, ny)
                                     controller.pinSubject(NormPoint(nx, ny))
+                                    val pinBox = NormBox(
+                                        left = (nx - 0.085f).coerceIn(0f, 0.83f),
+                                        top = (ny - 0.075f).coerceIn(0f, 0.85f),
+                                        right = (nx + 0.085f).coerceIn(0.17f, 1f),
+                                        bottom = (ny + 0.075f).coerceIn(0.15f, 1f)
+                                    )
+                                    val thirdsTargets = listOf(
+                                        NormPoint(1f / 3f, 1f / 3f),
+                                        NormPoint(2f / 3f, 1f / 3f),
+                                        NormPoint(1f / 3f, 2f / 3f),
+                                        NormPoint(2f / 3f, 2f / 3f)
+                                    )
+                                    val nearestThird = thirdsTargets.minByOrNull {
+                                        hypot((it.x - nx).toDouble(), (it.y - ny).toDouble())
+                                    } ?: NormPoint(1f / 3f, 1f / 3f)
+                                    anchorAttitudeTarget(
+                                        pt = NormPoint(nx, ny),
+                                        box = pinBox,
+                                        movingSubject = true,
+                                        targetPt = nearestThird,
+                                        suggestedZoom = null,
+                                        modeTag = "Pin"
+                                    )
                                     tickHaptic()
                                 }
                             }
@@ -1036,6 +1269,15 @@ fun ProCameraScreen(
                                 pendingAutoZoom = true
                                 lastZoomAtPin = displayZoom
                                 controller.selectHuntCandidate(next)
+                                OverlayStateHolder.setBeforeScanBox(next.box)
+                                anchorAttitudeTarget(
+                                    pt = next.subjectPoint,
+                                    box = next.box,
+                                    movingSubject = next.styleTag == "Portrait",
+                                    targetPt = NormPoint(0.5f, 0.5f),
+                                    suggestedZoom = next.suggestedZoomRatio,
+                                    modeTag = "Hunt"
+                                )
                                 tickHaptic()
                             }
                             .padding(horizontal = 13.dp, vertical = 6.dp)
@@ -1111,6 +1353,14 @@ fun ProCameraScreen(
                                     autoZoomCompleted = false
                                     lastZoomAtPin = displayZoom
                                     controller.pinSubject(target.center)
+                                    anchorAttitudeTarget(
+                                        pt = target.center,
+                                        box = target.box,
+                                        movingSubject = false,
+                                        targetPt = NormPoint(0.5f, 0.5f),
+                                        suggestedZoom = target.suggestedZoomRatio,
+                                        modeTag = "Box"
+                                    )
                                 },
                                 onCancel = { showBoxOverlay = false }
                             )
@@ -1138,248 +1388,51 @@ fun ProCameraScreen(
         ) {
             // 3a. Overlaid Exposure Panel (AUTO | SHUTTER | ISO | EV)
             if (showExposurePanel) {
-                Column(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .clip(RoundedCornerShape(16.dp))
-                        .background(SightlineColors.SurfaceLow)
-                        .border(1.dp, SightlineColors.Hairline, RoundedCornerShape(16.dp))
-                        .padding(horizontal = 10.dp, vertical = 8.dp),
-                    verticalArrangement = Arrangement.spacedBy(8.dp)
-                ) {
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.SpaceEvenly,
-                        verticalAlignment = Alignment.CenterVertically
-                    ) {
-                        val tabs = if (capabilities.supportsManualSensor) {
-                            ExposureTab.entries
-                        } else {
-                            listOf(ExposureTab.AUTO, ExposureTab.EV)
-                        }
-                        tabs.forEach { tab ->
-                            val sel = exposureTab == tab
-                            Box(
-                                modifier = Modifier
-                                    .clip(RoundedCornerShape(10.dp))
-                                    .background(if (sel) SightlineColors.FilmAmber else SightlineColors.SurfaceMid)
-                                    .pressScaleClickable {
-                                        exposureTab = tab
-                                        if (tab == ExposureTab.AUTO) {
-                                            manualShutterNs = null
-                                            manualIso = null
-                                            evIndex = 0
-                                            controller.setManualExposure(null, null)
-                                            controller.setExposureCompensation(0)
-                                        }
-                                    }
-                                    .padding(horizontal = 12.dp, vertical = 5.dp)
-                            ) {
-                                Text(
-                                    text = tab.label,
-                                    style = SightlineTypography.monoMeta(
-                                        10.sp,
-                                        if (sel) SightlineColors.Obsidian else SightlineColors.Ivory,
-                                        FontWeight.Bold
-                                    )
-                                )
-                            }
-                        }
+                ProCameraExposurePanel(
+                    capabilities = capabilities,
+                    telemetry = telemetry,
+                    effectiveFocal35 = effectiveFocal35,
+                    exposureTab = exposureTab,
+                    manualShutterNs = manualShutterNs,
+                    manualIso = manualIso,
+                    evIndex = evIndex,
+                    onSelectTab = { exposureTab = it },
+                    onSelectAuto = {
+                        manualShutterNs = null
+                        manualIso = null
+                        evIndex = 0
+                        controller.setManualExposure(null, null)
+                        controller.setExposureCompensation(0)
+                    },
+                    onSelectShutter = { ns ->
+                        manualShutterNs = ns
+                        controller.setManualExposure(ns, manualIso)
+                    },
+                    onSelectIso = { isoVal ->
+                        manualIso = isoVal
+                        controller.setManualExposure(manualShutterNs, isoVal)
+                    },
+                    onChangeEv = { idx ->
+                        evIndex = idx
+                        manualShutterNs = null
+                        manualIso = null
+                        controller.setExposureCompensation(idx)
                     }
-
-                    when (exposureTab) {
-                        ExposureTab.AUTO -> {
-                            Text(
-                                text = "Auto exposure active (${telemetry.formatExposureLine(effectiveFocal35).ifEmpty { "Metering" }})",
-                                style = SightlineTypography.monoMeta(10.5.sp, SightlineColors.WarmStone),
-                                modifier = Modifier.align(Alignment.CenterHorizontally)
-                            )
-                        }
-                        ExposureTab.SHUTTER -> {
-                            val stops = SHUTTER_STOPS.filter { it.second in capabilities.exposureTimeNsRange }
-                                .ifEmpty { SHUTTER_STOPS.subList(3, 10) }
-                            Row(
-                                modifier = Modifier
-                                    .fillMaxWidth()
-                                    .horizontalScroll(rememberScrollState()),
-                                horizontalArrangement = Arrangement.spacedBy(6.dp)
-                            ) {
-                                stops.forEach { (label, ns) ->
-                                    val sel = manualShutterNs == ns
-                                    Column(
-                                        modifier = Modifier
-                                            .clip(RoundedCornerShape(10.dp))
-                                            .background(if (sel) SightlineColors.FilmAmber else SightlineColors.SurfaceMid)
-                                            .pressScaleClickable {
-                                                manualShutterNs = ns
-                                                controller.setManualExposure(ns, manualIso)
-                                            }
-                                            .padding(horizontal = 10.dp, vertical = 6.dp),
-                                        horizontalAlignment = Alignment.CenterHorizontally
-                                    ) {
-                                        Text(
-                                            text = label,
-                                            style = SightlineTypography.monoMeta(
-                                                10.5.sp,
-                                                if (sel) SightlineColors.Obsidian else SightlineColors.Ivory,
-                                                FontWeight.Bold
-                                            )
-                                        )
-                                    }
-                                }
-                            }
-                        }
-                        ExposureTab.ISO -> {
-                            val stops = ISO_STOPS.filter { it in capabilities.isoRange }
-                                .ifEmpty { listOf(100, 200, 400, 800, 1600) }
-                            Row(
-                                modifier = Modifier
-                                    .fillMaxWidth()
-                                    .horizontalScroll(rememberScrollState()),
-                                horizontalArrangement = Arrangement.spacedBy(6.dp)
-                            ) {
-                                stops.forEach { isoVal ->
-                                    val sel = manualIso == isoVal
-                                    Box(
-                                        modifier = Modifier
-                                            .clip(RoundedCornerShape(10.dp))
-                                            .background(if (sel) SightlineColors.FilmAmber else SightlineColors.SurfaceMid)
-                                            .pressScaleClickable {
-                                                manualIso = isoVal
-                                                controller.setManualExposure(manualShutterNs, isoVal)
-                                            }
-                                            .padding(horizontal = 12.dp, vertical = 6.dp)
-                                    ) {
-                                        Text(
-                                            text = "$isoVal",
-                                            style = SightlineTypography.monoMeta(
-                                                10.5.sp,
-                                                if (sel) SightlineColors.Obsidian else SightlineColors.Ivory,
-                                                FontWeight.Bold
-                                            )
-                                        )
-                                    }
-                                }
-                            }
-                        }
-                        ExposureTab.EV -> {
-                            if (capabilities.evRange.last > capabilities.evRange.first) {
-                                PrecisionDialSlider(
-                                    label = "Exposure Bias",
-                                    value = evIndex.toFloat(),
-                                    range = capabilities.evRange.first.toFloat()..capabilities.evRange.last.toFloat(),
-                                    defaultValue = 0f,
-                                    formatValue = { "%+.1f EV".format(it * capabilities.evStep) },
-                                    onValueChange = { v ->
-                                        val idx = v.toInt()
-                                        evIndex = idx
-                                        manualShutterNs = null
-                                        manualIso = null
-                                        controller.setExposureCompensation(idx)
-                                    }
-                                )
-                            }
-                        }
-                    }
-                }
+                )
             }
 
             // 3b. Pose Category + Scene-Suggested Pose Strip when in POSE mode
             if (coachMode == CoachMode.POSE) {
-                Column(verticalArrangement = Arrangement.spacedBy(5.dp)) {
-                    Row(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .horizontalScroll(rememberScrollState()),
-                        horizontalArrangement = Arrangement.spacedBy(5.dp),
-                        verticalAlignment = Alignment.CenterVertically
-                    ) {
-                        QuickInstrumentPill(
-                            text = "★ Suggested",
-                            active = selectedPoseCategory == null,
-                            onClick = { selectedPoseCategory = null }
-                        )
-                        PoseCategory.entries.forEach { cat ->
-                            QuickInstrumentPill(
-                                text = cat.label,
-                                active = selectedPoseCategory == cat,
-                                onClick = { selectedPoseCategory = cat }
-                            )
-                        }
+                ProCameraPoseStrip(
+                    selectedCategory = selectedPoseCategory,
+                    activePoseId = activePoseId,
+                    poseSuggestions = poseSuggestions,
+                    onSelectCategory = { selectedPoseCategory = it },
+                    onSelectPose = { id ->
+                        activePoseId = id
+                        poseTransform = PoseTransform()
                     }
-                    Row(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .horizontalScroll(rememberScrollState()),
-                        horizontalArrangement = Arrangement.spacedBy(6.dp)
-                    ) {
-                        if (selectedPoseCategory == null) {
-                            val list = poseSuggestions.ifEmpty {
-                                listOf(
-                                    PoseSuggestion("couple_side_lean", "Shoulder Lean", "Couples"),
-                                    PoseSuggestion("stand_confident_stride", "Natural Stride", "Full body"),
-                                    PoseSuggestion("portrait_classic_turn", "Editorial Turn", "Portrait")
-                                )
-                            }
-                            list.forEach { sug ->
-                                val sel = activePoseId == sug.poseId
-                                Column(
-                                    modifier = Modifier
-                                        .clip(RoundedCornerShape(12.dp))
-                                        .background(if (sel) SightlineColors.FilmAmber else SightlineColors.SurfaceLow)
-                                        .border(
-                                            1.dp,
-                                            if (sel) SightlineColors.FilmAmber else SightlineColors.Hairline,
-                                            RoundedCornerShape(12.dp)
-                                        )
-                                        .pressScaleClickable {
-                                            activePoseId = sug.poseId
-                                            poseTransform = PoseTransform()
-                                        }
-                                        .padding(horizontal = 10.dp, vertical = 5.dp)
-                                ) {
-                                    Text(
-                                        text = sug.name,
-                                        fontSize = 11.sp,
-                                        fontWeight = FontWeight.SemiBold,
-                                        color = if (sel) SightlineColors.Obsidian else SightlineColors.Ivory
-                                    )
-                                    Text(
-                                        text = sug.reason,
-                                        fontSize = 9.sp,
-                                        color = if (sel) SightlineColors.Obsidian.copy(alpha = 0.78f) else SightlineColors.WarmStone
-                                    )
-                                }
-                            }
-                        } else {
-                            PoseCatalog.ALL.filter { it.category == selectedPoseCategory }.forEach { tpl ->
-                                val sel = activePoseId == tpl.id
-                                Box(
-                                    modifier = Modifier
-                                        .clip(RoundedCornerShape(12.dp))
-                                        .background(if (sel) SightlineColors.FilmAmber else SightlineColors.SurfaceLow)
-                                        .border(
-                                            1.dp,
-                                            if (sel) SightlineColors.FilmAmber else SightlineColors.Hairline,
-                                            RoundedCornerShape(12.dp)
-                                        )
-                                        .pressScaleClickable {
-                                            activePoseId = tpl.id
-                                            poseTransform = PoseTransform()
-                                        }
-                                        .padding(horizontal = 10.dp, vertical = 6.dp)
-                                ) {
-                                    Text(
-                                        text = tpl.name,
-                                        fontSize = 11.sp,
-                                        fontWeight = FontWeight.SemiBold,
-                                        color = if (sel) SightlineColors.Obsidian else SightlineColors.Ivory
-                                    )
-                                }
-                            }
-                        }
-                    }
-                }
+                )
             }
 
             // 3c. Optical Zoom Ring (Tap stops OR drag horizontally for continuous logarithmic scrub) + Exposure Trigger
@@ -1544,6 +1597,8 @@ fun ProCameraScreen(
                             isHuntActive = true
                             huntCandidates = emptyList()
                             activeHuntIndex = 0
+                            aimLockState = AimLockState.SCANNING
+                            attitudeProjector.clear()
                             pendingAutoZoom = true
                             autoZoomCompleted = false
                             lastZoomAtPin = displayZoom
@@ -1624,90 +1679,5 @@ fun ProCameraScreen(
                 )
             }
         }
-    }
-}
-
-@Composable
-private fun QuickInstrumentPill(
-    text: String,
-    active: Boolean,
-    onClick: () -> Unit
-) {
-    Box(
-        modifier = Modifier
-            .clip(RoundedCornerShape(10.dp))
-            .background(if (active) SightlineColors.SurfaceHigh else SightlineColors.SurfaceLow)
-            .border(
-                1.dp,
-                if (active) SightlineColors.FilmAmber.copy(alpha = 0.55f) else SightlineColors.Hairline,
-                RoundedCornerShape(10.dp)
-            )
-            .pressScaleClickable(onClick = onClick)
-            .padding(horizontal = 8.dp, vertical = 4.dp)
-    ) {
-        Text(
-            text = text,
-            style = SightlineTypography.monoMeta(
-                10.sp,
-                if (active) SightlineColors.FilmAmber else SightlineColors.WarmStone,
-                FontWeight.SemiBold
-            )
-        )
-    }
-}
-
-@Composable
-private fun MetaBadge(text: String) {
-    Box(
-        modifier = Modifier
-            .clip(RoundedCornerShape(8.dp))
-            .background(SightlineColors.SurfaceLow)
-            .border(1.dp, SightlineColors.FilmAmber.copy(alpha = 0.45f), RoundedCornerShape(8.dp))
-            .padding(horizontal = 7.dp, vertical = 4.dp)
-    ) {
-        Text(
-            text = text,
-            style = SightlineTypography.monoMeta(9.5.sp, SightlineColors.FilmAmber, FontWeight.Bold)
-        )
-    }
-}
-
-@Composable
-private fun InstrumentAction(
-    icon: ImageVector,
-    label: String,
-    active: Boolean,
-    onClick: () -> Unit
-) {
-    Column(
-        horizontalAlignment = Alignment.CenterHorizontally,
-        verticalArrangement = Arrangement.spacedBy(3.dp),
-        modifier = Modifier.pressScaleClickable(onClick = onClick)
-    ) {
-        Box(
-            modifier = Modifier
-                .size(44.dp)
-                .clip(CircleShape)
-                .background(if (active) SightlineColors.FilmAmber else SightlineColors.SurfaceLow)
-                .border(
-                    1.dp,
-                    if (active) SightlineColors.FilmAmber else SightlineColors.Hairline,
-                    CircleShape
-                ),
-            contentAlignment = Alignment.Center
-        ) {
-            Icon(
-                imageVector = icon,
-                contentDescription = label,
-                tint = if (active) SightlineColors.Obsidian else SightlineColors.Ivory,
-                modifier = Modifier.size(18.dp)
-            )
-        }
-        Text(
-            text = label,
-            fontSize = 10.sp,
-            fontWeight = FontWeight.Medium,
-            color = if (active) SightlineColors.FilmAmber else SightlineColors.WarmStone
-        )
     }
 }

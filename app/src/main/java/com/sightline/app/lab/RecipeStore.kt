@@ -54,6 +54,8 @@ class RecipeStore(private val recipesDir: File) {
                 "captionFont" to r.captionFont.id,
                 "seed" to r.seed,
                 "beforeFramePath" to r.beforeFramePath,
+                "beforeFrameBox" to r.beforeFrameBox?.let { listOf(it.left, it.top, it.right, it.bottom) },
+                "rawDngPath" to r.rawDngPath,
                 "adjustments" to linkedMapOf(
                     "lookIntensity" to adj.lookIntensity,
                     "exposure" to adj.exposure,
@@ -186,7 +188,11 @@ class RecipeStore(private val recipesDir: File) {
                 captionText = (o["captionText"] as? String) ?: "",
                 captionFont = CaptionFont.fromId(o["captionFont"] as? String),
                 seed = (o["seed"] as? Number)?.toInt() ?: 1337,
-                beforeFramePath = o["beforeFramePath"] as? String
+                beforeFramePath = o["beforeFramePath"] as? String,
+                beforeFrameBox = (o["beforeFrameBox"] as? List<*>)?.mapNotNull { (it as? Number)?.toFloat() }
+                    ?.takeIf { it.size == 4 }
+                    ?.let { com.sightline.app.domain.NormBox(it[0], it[1], it[2], it[3]) },
+                rawDngPath = o["rawDngPath"] as? String
             )
         }
 

@@ -2,6 +2,7 @@ package com.sightline.app.camera
 
 import android.content.Context
 import android.graphics.Bitmap
+import android.graphics.ImageFormat
 import android.hardware.camera2.CameraCaptureSession
 import android.hardware.camera2.CameraCharacteristics
 import android.hardware.camera2.CameraManager
@@ -44,6 +45,8 @@ import com.sightline.app.domain.NormPoint
 import com.sightline.app.domain.OverlayState
 import com.sightline.app.domain.PoseMatchResult
 import com.sightline.app.lab.ExifPreserver
+import com.sightline.app.data.OverlayStateHolder
+import com.sightline.app.domain.NormBox
 import java.io.File
 import java.io.FileOutputStream
 import java.util.concurrent.Executors
@@ -101,7 +104,12 @@ data class ProCameraCapabilities(
     val maxZoom: Float = 4f,
     val baseFocal35mm: Int = 24,
     val activeFocal35mm: Int = baseFocal35mm,
+    val sensorWidthMm: Float = 6.4f,
+    val sensorHeightMm: Float = 4.8f,
+    val activeFocalMm: Float = 5.0f,
     val hasOpticalTele: Boolean = false,
+    /** Largest JPEG output the bound camera gives apps (often binned, e.g. 12 MP on a 108 MP sensor). */
+    val captureMegapixels: Float = 12f,
     val activeStandaloneCameraId: String? = null,
     val evRange: IntRange = 0..0,
     val evStep: Float = 0.25f,
@@ -109,6 +117,8 @@ data class ProCameraCapabilities(
     val isoRange: IntRange = 100..3200,
     val exposureTimeNsRange: LongRange = 125_000L..500_000_000L,
     val supportsUltraHdr: Boolean = false,
+    val supportsRawDng: Boolean = false,
+    val isRawDngEnabled: Boolean = false,
     val supportsHdrExtension: Boolean = false,
     val supportsNightExtension: Boolean = false
 )
@@ -146,6 +156,8 @@ class ProCameraController(
     private var cachedBaseFocal35: Int = 24
     private var flashMode: Int = ImageCapture.FLASH_MODE_OFF
     private var useHdrExtension: Boolean = true
+    private var rawDngRequested: Boolean = false
+    private var isRawDngBound: Boolean = false
     private var captureAspect: CaptureAspect = CaptureAspect.RATIO_3_4
     private var currentCapabilities: ProCameraCapabilities = ProCameraCapabilities()
 
@@ -165,6 +177,10 @@ class ProCameraController(
     private var pendingRepinPoint: NormPoint? = null
     @Volatile
     private var pendingSelectHuntCandidate: HuntRecommendation? = null
+    @Volatile
+    private var staticAttitudeLocked: Boolean = false
+    @Volatile
+    private var movingPatchOnlyLock: Boolean = false
     private var lastAnalysisAtMs: Long = 0L
     private var cachedRowBytes: ByteArray = ByteArray(0)
     private var cachedUprightPixels: IntArray = IntArray(0)
@@ -201,6 +217,16 @@ class ProCameraController(
 
     fun selectHuntCandidate(rec: HuntRecommendation) {
         pendingSelectHuntCandidate = rec
+    }
+
+    /**
+     * Pauses heavy ML Kit detectors once a directed 3D attitude lock is acquired.
+     * - lockedStatic=true, trackMovingPatchOnly=false -> 100% 60 Hz 3D attitude glide (zero ML Kit CPU).
+     * - lockedStatic=true, trackMovingPatchOnly=true  -> lightweight low-rate ZNCC correction only (~4 Hz).
+     */
+    fun setStaticAttitudeLock(lockedStatic: Boolean, trackMovingPatchOnly: Boolean = false) {
+        staticAttitudeLocked = lockedStatic
+        movingPatchOnlyLock = lockedStatic && trackMovingPatchOnly
     }
 
     fun selectLensStop(stop: ZoomStop) {
@@ -240,6 +266,12 @@ class ProCameraController(
     fun setCaptureAspect(aspect: CaptureAspect) {
         captureAspect = aspect
         runCatching { imageCapture?.setCropAspectRatio(aspect.rational) }
+    }
+
+    fun setRawDngEnabled(enabled: Boolean) {
+        if (rawDngRequested == enabled) return
+        rawDngRequested = enabled
+        bindUseCases()
     }
 
     fun setZoomRatio(ratio: Float) {
@@ -314,38 +346,102 @@ class ProCameraController(
 
     fun capturePhoto(
         saveDir: File,
-        onCaptured: (Uri?) -> Unit
+        onCaptured: (Uri?, String?) -> Unit
     ) {
         val cap = imageCapture ?: run {
-            onCaptured(null)
+            onCaptured(null, null)
             return
         }
         val aspectAtShot = captureAspect
+        val ts = System.currentTimeMillis()
+        val jpgFile = File(saveDir, "pro_cap_$ts.jpg")
+
+        if (isRawDngBound) {
+            val rawDir = File(context.filesDir, "raw").apply { mkdirs() }
+            val dngFile = File(rawDir, "sightline_$ts.dng")
+            val rawOpts = ImageCapture.OutputFileOptions.Builder(dngFile).build()
+            val jpgOpts = ImageCapture.OutputFileOptions.Builder(jpgFile).build()
+            val delivered = AtomicBoolean(false)
+            var savedJpgUri: Uri? = null
+            var savedDngPath: String? = null
+            var remainingCallbacks = 2
+
+            fun finishOnce() {
+                if (!delivered.compareAndSet(false, true)) return
+                val finalJpg = savedJpgUri ?: if (jpgFile.exists()) Uri.fromFile(jpgFile) else null
+                val finalDng = savedDngPath ?: dngFile.takeIf { it.exists() && it.length() > 1024L }?.absolutePath
+                if (finalJpg == null) {
+                    onCaptured(null, null)
+                    return
+                }
+                if (aspectAtShot == CaptureAspect.RATIO_3_4) {
+                    onCaptured(finalJpg, finalDng)
+                } else {
+                    ioExecutor.execute {
+                        runCatching { ensureAspectCrop(jpgFile, aspectAtShot.viewAspect) }
+                        mainExecutor.execute { onCaptured(Uri.fromFile(jpgFile), finalDng) }
+                    }
+                }
+            }
+
+            cap.takePicture(
+                rawOpts,
+                jpgOpts,
+                mainExecutor,
+                object : ImageCapture.OnImageSavedCallback {
+                    override fun onImageSaved(outputFileResults: ImageCapture.OutputFileResults) {
+                        if (outputFileResults.imageFormat == ImageFormat.RAW_SENSOR) {
+                            savedDngPath = dngFile.takeIf { it.exists() && it.length() > 1024L }?.absolutePath
+                            Log.i(TAG, "Saved DNG RAW negative: $savedDngPath (${dngFile.length()} bytes)")
+                        } else {
+                            savedJpgUri = outputFileResults.savedUri ?: Uri.fromFile(jpgFile)
+                        }
+                        remainingCallbacks--
+                        if (remainingCallbacks <= 0) {
+                            finishOnce()
+                        }
+                    }
+
+                    override fun onError(exception: ImageCaptureException) {
+                        Log.e(TAG, "RAW+JPEG capture callback error", exception)
+                        remainingCallbacks--
+                        if (remainingCallbacks <= 0 || savedJpgUri != null) {
+                            finishOnce()
+                        } else {
+                            if (delivered.compareAndSet(false, true)) {
+                                onCaptured(null, null)
+                            }
+                        }
+                    }
+                }
+            )
+            return
+        }
+
         runCatching { cap.setCropAspectRatio(aspectAtShot.rational) }
-        val outFile = File(saveDir, "pro_cap_${System.currentTimeMillis()}.jpg")
-        val outputOpts = ImageCapture.OutputFileOptions.Builder(outFile).build()
+        val outputOpts = ImageCapture.OutputFileOptions.Builder(jpgFile).build()
         cap.takePicture(
             outputOpts,
             mainExecutor,
             object : ImageCapture.OnImageSavedCallback {
                 override fun onImageSaved(outputFileResults: ImageCapture.OutputFileResults) {
-                    val uri = outputFileResults.savedUri ?: Uri.fromFile(outFile)
+                    val uri = outputFileResults.savedUri ?: Uri.fromFile(jpgFile)
                     if (aspectAtShot == CaptureAspect.RATIO_3_4) {
-                        onCaptured(uri)
+                        onCaptured(uri, null)
                         return
                     }
                     // Guarantee exact WYSIWYG crop on devices where CameraX HAL ignores non-standard Rational (e.g., 65:24 XPan)
                     ioExecutor.execute {
                         runCatching {
-                            ensureAspectCrop(outFile, aspectAtShot.viewAspect)
+                            ensureAspectCrop(jpgFile, aspectAtShot.viewAspect)
                         }
-                        mainExecutor.execute { onCaptured(Uri.fromFile(outFile)) }
+                        mainExecutor.execute { onCaptured(Uri.fromFile(jpgFile), null) }
                     }
                 }
 
                 override fun onError(exception: ImageCaptureException) {
                     Log.e(TAG, "Capture failed", exception)
-                    onCaptured(null)
+                    onCaptured(null, null)
                 }
             }
         )
@@ -411,9 +507,15 @@ class ProCameraController(
         val nightAvailable = targetStandaloneId == null && extMgr?.isExtensionAvailable(baseSelector, ExtensionMode.NIGHT) == true
 
         val wantsManual = manualShutterNs != null || manualIso != null
-        val useHdrNow = useHdrExtension && hdrAvailable && !wantsManual
-        val finalSelector = if (useHdrNow && extMgr != null) {
-            extMgr.getExtensionEnabledCameraSelector(baseSelector, ExtensionMode.HDR)
+        val rawSupportedOnBase = runCatching {
+            val baseInfo = provider.getCameraInfo(baseSelector)
+            ImageCapture.getImageCaptureCapabilities(baseInfo).supportedOutputFormats
+                .contains(ImageCapture.OUTPUT_FORMAT_RAW_JPEG)
+        }.getOrDefault(false)
+        val useRawNow = rawDngRequested && rawSupportedOnBase
+        val useHdrNow = useHdrExtension && hdrAvailable && !wantsManual && !useRawNow
+        val finalSelector = if (useHdrNow) {
+            extMgr?.getExtensionEnabledCameraSelector(baseSelector, ExtensionMode.HDR) ?: baseSelector
         } else {
             baseSelector
         }
@@ -459,7 +561,7 @@ class ProCameraController(
             it.surfaceProvider = surfaceProvider
         }
 
-        val ultraHdrCapable = !useHdrNow && runCatching {
+        val ultraHdrCapable = !useHdrNow && !useRawNow && runCatching {
             val camInfo = provider.getCameraInfo(finalSelector)
             ImageCapture.getImageCaptureCapabilities(camInfo).supportedOutputFormats
                 .contains(ImageCapture.OUTPUT_FORMAT_JPEG_ULTRA_HDR)
@@ -469,13 +571,18 @@ class ProCameraController(
             .setResolutionSelector(ratio43)
             .setCaptureMode(ImageCapture.CAPTURE_MODE_MAXIMIZE_QUALITY)
             .setFlashMode(flashMode)
-        if (ultraHdrCapable) {
+        if (useRawNow) {
+            runCatching { captureBuilder.setOutputFormat(ImageCapture.OUTPUT_FORMAT_RAW_JPEG) }
+        } else if (ultraHdrCapable) {
             runCatching { captureBuilder.setOutputFormat(ImageCapture.OUTPUT_FORMAT_JPEG_ULTRA_HDR) }
         }
         val capture = captureBuilder.build().also {
-            runCatching { it.setCropAspectRatio(captureAspect.rational) }
+            if (!useRawNow) {
+                runCatching { it.setCropAspectRatio(captureAspect.rational) }
+            }
         }
         imageCapture = capture
+        isRawDngBound = useRawNow
 
         val analysis = ImageAnalysis.Builder()
             .setResolutionSelector(ratio43)
@@ -492,6 +599,7 @@ class ProCameraController(
         val boundCamera = runCatching {
             provider.bindToLifecycle(lifecycleOwner, finalSelector, preview, capture, analysis)
         }.getOrElse {
+            isRawDngBound = false
             val fallbackCap = ImageCapture.Builder()
                 .setResolutionSelector(ratio43)
                 .setCaptureMode(ImageCapture.CAPTURE_MODE_MAXIMIZE_QUALITY)
@@ -511,7 +619,7 @@ class ProCameraController(
             boundCamera.cameraControl.setZoomRatio(postZoom.coerceIn(minZ, maxZ))
         }
 
-        val caps = inspectCapabilities(boundCamera, useHdrNow, nightAvailable, ultraHdrCapable)
+        val caps = inspectCapabilities(boundCamera, useHdrNow, nightAvailable, ultraHdrCapable, rawSupportedOnBase, isRawDngBound)
         currentCapabilities = caps
         onCapabilities(caps)
         if (wantsManual) {
@@ -524,7 +632,9 @@ class ProCameraController(
         cam: Camera,
         hdrActive: Boolean,
         nightAvailable: Boolean,
-        ultraHdrCapable: Boolean
+        ultraHdrCapable: Boolean,
+        rawDngSupported: Boolean,
+        rawDngEnabled: Boolean
     ): ProCameraCapabilities {
         val zState = cam.cameraInfo.zoomState.value
         val minZ = zState?.minZoomRatio ?: 1f
@@ -539,6 +649,10 @@ class ProCameraController(
         var isoRange = 100..3200
         var expNsRange = 125_000L..500_000_000L
         var activeFocal35 = 24
+        var sensorW = 6.4f
+        var sensorH = 4.8f
+        var activeFocalMm = 5.0f
+        var captureMp = 12f
         var boundCameraId = ""
         val backDescriptors = mutableListOf<BackCameraDescriptor>()
 
@@ -560,8 +674,19 @@ class ProCameraController(
                 val hi = r.upper.coerceAtMost(4_000_000_000L).coerceAtLeast(lo)
                 expNsRange = lo..hi
             }
+            chars.get(CameraCharacteristics.SCALER_STREAM_CONFIGURATION_MAP)
+                ?.getOutputSizes(android.graphics.ImageFormat.JPEG)
+                ?.maxByOrNull { it.width.toLong() * it.height }
+                ?.let { captureMp = it.width * it.height / 1_000_000f }
             val sensorSize = chars.get(CameraCharacteristics.SENSOR_INFO_PHYSICAL_SIZE)
             val primaryFocal = physicalFocals.firstOrNull()
+            if (sensorSize != null && sensorSize.width > 0.5f && sensorSize.height > 0.5f) {
+                sensorW = sensorSize.width
+                sensorH = sensorSize.height
+            }
+            if (primaryFocal != null && primaryFocal > 0.5f) {
+                activeFocalMm = primaryFocal
+            }
             if (sensorSize != null && sensorSize.width > 0.5f && primaryFocal != null && primaryFocal > 0.5f) {
                 activeFocal35 = (primaryFocal * 36f / sensorSize.width).roundToInt().coerceIn(12, 240)
             }
@@ -635,13 +760,22 @@ class ProCameraController(
             baseFocal35 = activeFocal35
         }
 
+        Log.i(
+            TAG,
+            "Lens kit: stops=${stops.joinToString { (if (it.isOptical) "opt " else "dig ") + it.label }} " +
+                "tele=${OpticalZoomStops.hasOpticalTele(stops)} capture=${"%.1f".format(captureMp)}MP"
+        )
         return ProCameraCapabilities(
             zoomStops = stops,
             minZoom = minZ,
             maxZoom = maxZ,
             baseFocal35mm = baseFocal35,
             activeFocal35mm = activeFocal35,
+            sensorWidthMm = sensorW,
+            sensorHeightMm = sensorH,
+            activeFocalMm = activeFocalMm,
             hasOpticalTele = lensFacing == CameraSelector.LENS_FACING_BACK && OpticalZoomStops.hasOpticalTele(stops),
+            captureMegapixels = captureMp,
             activeStandaloneCameraId = if (lensFacing == CameraSelector.LENS_FACING_BACK) activeStandaloneCameraId else null,
             evRange = evRange,
             evStep = evStep,
@@ -649,15 +783,38 @@ class ProCameraController(
             isoRange = isoRange,
             exposureTimeNsRange = expNsRange,
             supportsUltraHdr = ultraHdrCapable,
+            supportsRawDng = rawDngSupported,
+            isRawDngEnabled = rawDngEnabled,
             supportsHdrExtension = hdrActive,
             supportsNightExtension = nightAvailable
         )
     }
 
+    /**
+     * Saves the wide frame the scan ran on (the "SEE" half of the See/Take card) plus the chosen
+     * target box. Unique file per scan so earlier recipes keep their own frame; keeps the last 30.
+     */
+    private fun saveScanBeforeFrame(frame: Bitmap?, box: NormBox) {
+        if (frame == null || frame.isRecycled) return
+        runCatching {
+            val dir = File(context.filesDir, "scan_before").apply { mkdirs() }
+            val file = File(dir, "scan_${System.currentTimeMillis()}.jpg")
+            FileOutputStream(file).use { out -> frame.compress(Bitmap.CompressFormat.JPEG, 90, out) }
+            OverlayStateHolder.setBeforeScan(file.absolutePath, box)
+            dir.listFiles()?.sortedByDescending { it.lastModified() }?.drop(30)?.forEach { it.delete() }
+        }.onFailure { Log.w(TAG, "Could not save scan frame", it) }
+    }
+
     private fun processAnalysisFrame(proxy: ImageProxy) {
         try {
+            val hasPendingCommand = pendingPinPoint != null || pendingRepinPoint != null || pendingSelectHuntCandidate != null
+            if (staticAttitudeLocked && !movingPatchOnlyLock && !hasPendingCommand) {
+                // Static 3D attitude lock active: pause vision processing completely so 60 Hz quaternion glide runs with zero CPU/GC overhead.
+                return
+            }
             val now = SystemClock.elapsedRealtime()
-            if (now - lastAnalysisAtMs < MIN_ANALYSIS_INTERVAL_MS) return
+            val minInterval = if (movingPatchOnlyLock && !hasPendingCommand) MOVING_PATCH_INTERVAL_MS else MIN_ANALYSIS_INTERVAL_MS
+            if (now - lastAnalysisAtMs < minInterval) return
             lastAnalysisAtMs = now
 
             val w = proxy.width
@@ -667,10 +824,10 @@ class ProCameraController(
             val buf = plane.buffer
             val rowStride = plane.rowStride
             val pixelStride = max(4, plane.pixelStride)
-            val rot = ((proxy.imageInfo.rotationDegrees % 360) + 360) % 360
+            val normRot = ((proxy.imageInfo.rotationDegrees % 360) + 360) % 360
             val mirrorHoriz = lensFacing == CameraSelector.LENS_FACING_FRONT
-            val aW = if (rot == 90 || rot == 270) h else w
-            val aH = if (rot == 90 || rot == 270) w else h
+            val aW = if (normRot == 90 || normRot == 270) h else w
+            val aH = if (normRot == 90 || normRot == 270) w else h
             val total = aW * aH
 
             if (cachedUprightPixels.size != total) {
@@ -701,12 +858,15 @@ class ProCameraController(
                     val g = cachedRowBytes[idx + 1].toInt() and 0xFF
                     val b = cachedRowBytes[idx + 2].toInt() and 0xFF
                     val a = cachedRowBytes[idx + 3].toInt() and 0xFF
-                    val dstIdx = mapToUprightIndex(x, y, w, h, rot, mirrorHoriz)
+                    val dstIdx = mapToUprightIndex(x, y, w, h, normRot, mirrorHoriz)
                     cachedUprightPixels[dstIdx] = (a shl 24) or (r shl 16) or (g shl 8) or b
                     cachedUprightLuma[dstIdx] = ((77 * r + 150 * g + 29 * b) ushr 8).toByte()
                 }
             }
-            uprightBmp.setPixels(cachedUprightPixels, 0, aW, 0, 0, aW, aH)
+            val skipDetectors = movingPatchOnlyLock && !hasPendingCommand
+            if (!skipDetectors) {
+                uprightBmp.setPixels(cachedUprightPixels, 0, aW, 0, 0, aW, aH)
+            }
 
             val pin = pendingPinPoint
             pendingPinPoint = null
@@ -724,8 +884,12 @@ class ProCameraController(
                 currentState = latestOverlayState.copy(aiSuggestEnabled = true),
                 pendingPinPoint = pin,
                 repinDirectedPoint = repin,
-                selectedHuntCandidate = selectedHunt
+                selectedHuntCandidate = selectedHunt,
+                skipDetectorsWhenLocked = skipDetectors
             )
+            if (out.huntCandidates.isNotEmpty()) {
+                saveScanBeforeFrame(uprightBmp, out.huntCandidates.first().box)
+            }
             mainExecutor.execute {
                 if (out.huntCandidates.isNotEmpty()) {
                     onHuntCandidates(out.huntCandidates)
@@ -753,6 +917,7 @@ class ProCameraController(
     companion object {
         private const val TAG = "SightlineProCam"
         private const val MIN_ANALYSIS_INTERVAL_MS = 110L
+        private const val MOVING_PATCH_INTERVAL_MS = 240L
         private const val TELEMETRY_INTERVAL_MS = 160L
 
         internal fun mapToUprightIndex(
@@ -763,11 +928,31 @@ class ProCameraController(
             rot: Int,
             mirrorHoriz: Boolean
         ): Int {
-            val (rx, ry, rw) = when ((rot % 360 + 360) % 360) {
-                90 -> Triple(h - 1 - y, x, h)
-                180 -> Triple(w - 1 - x, h - 1 - y, w)
-                270 -> Triple(y, w - 1 - x, h)
-                else -> Triple(x, y, w)
+            val normRot = ((rot % 360) + 360) % 360
+            val rx: Int
+            val ry: Int
+            val rw: Int
+            when (normRot) {
+                90 -> {
+                    rx = h - 1 - y
+                    ry = x
+                    rw = h
+                }
+                180 -> {
+                    rx = w - 1 - x
+                    ry = h - 1 - y
+                    rw = w
+                }
+                270 -> {
+                    rx = y
+                    ry = w - 1 - x
+                    rw = h
+                }
+                else -> {
+                    rx = x
+                    ry = y
+                    rw = w
+                }
             }
             val fx = if (mirrorHoriz) rw - 1 - rx else rx
             return ry * rw + fx

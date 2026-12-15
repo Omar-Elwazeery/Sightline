@@ -50,7 +50,8 @@ class RecipeStoreTest {
                 captionText = "Cairo · 35mm",
                 captionFont = CaptionFont.EDITORIAL_ITALIC,
                 seed = 777,
-                beforeFramePath = "/cache/before.jpg"
+                beforeFramePath = "/cache/before.jpg",
+                rawDngPath = "/files/raw/sightline_42.dng"
             )
 
             store.save(original)

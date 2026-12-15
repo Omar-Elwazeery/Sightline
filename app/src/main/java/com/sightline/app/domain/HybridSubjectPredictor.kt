@@ -150,9 +150,9 @@ class HybridSubjectPredictor {
     fun current(): PredictedSubject = PredictedSubject(predictedPoint, predictedBox)
 
     companion object {
-        internal const val MAX_EXTRAPOLATION_MS = 400L
-        internal const val MAX_DIRECTED_EXTRAPOLATION_MS = 2200L
-        internal const val ALPHA_MOVING = 0.65f
+        internal const val MAX_EXTRAPOLATION_MS = 1200L
+        internal const val MAX_DIRECTED_EXTRAPOLATION_MS = 3500L
+        internal const val ALPHA_MOVING = 0.32f
         internal const val ALPHA_STEADY = 0.22f
         internal const val ALPHA_BOX_STEADY = 0.20f
         internal const val STEADY_POINT_DEADBAND = 0.018f

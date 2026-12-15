@@ -4,12 +4,14 @@ import android.content.ContentValues
 import android.content.Context
 import android.graphics.Bitmap
 import android.graphics.BitmapFactory
+import android.graphics.ImageDecoder
 import android.graphics.Matrix
 import android.net.Uri
 import android.os.Build
 import android.os.Environment
 import android.provider.MediaStore
 import androidx.exifinterface.media.ExifInterface
+import java.io.File
 import kotlin.math.max
 
 data class ExifSummary(
@@ -96,7 +98,12 @@ object ExifPreserver {
         }.getOrDefault(ExifSummary())
     }
 
-    fun decodeUprightBitmap(context: Context, uri: Uri, maxEdge: Int = 1440): Bitmap? {
+    fun decodeUprightBitmap(
+        context: Context,
+        uri: Uri,
+        maxEdge: Int = 1440,
+        rawDngPath: String? = null
+    ): Bitmap? {
         val summary = readSummary(context, uri)
         val boundsOpts = BitmapFactory.Options().apply { inJustDecodeBounds = true }
         context.contentResolver.openInputStream(uri)?.use {
@@ -104,6 +111,66 @@ object ExifPreserver {
         }
         val rawW = boundsOpts.outWidth
         val rawH = boundsOpts.outHeight
+
+        // On Android 11+ (API 30+), ImageDecoder uses the built-in Adobe DNG SDK to demosaic real .dng RAW negatives natively!
+        if (rawDngPath != null && Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+            val dngFile = File(rawDngPath)
+            if (dngFile.exists() && dngFile.length() > 1024L) {
+                val decodedRaw = runCatching {
+                    val src = ImageDecoder.createSource(dngFile)
+                    ImageDecoder.decodeBitmap(src) { decoder, info, _ ->
+                        decoder.allocator = ImageDecoder.ALLOCATOR_SOFTWARE
+                        val longEdge = max(info.size.width, info.size.height)
+                        var sample = 1
+                        while (longEdge / (sample * 2) >= maxEdge) sample *= 2
+                        if (sample > 1) decoder.setTargetSampleSize(sample)
+                    }
+                }.getOrNull()
+                if (decodedRaw != null) {
+                    val dngOrientation = runCatching {
+                        ExifInterface(dngFile.absolutePath).getAttributeInt(
+                            ExifInterface.TAG_ORIENTATION,
+                            ExifInterface.ORIENTATION_UNDEFINED
+                        )
+                    }.getOrDefault(ExifInterface.ORIENTATION_UNDEFINED)
+                    val jpgSwapsAxes = summary.orientation == ExifInterface.ORIENTATION_ROTATE_90 ||
+                        summary.orientation == ExifInterface.ORIENTATION_ROTATE_270 ||
+                        summary.orientation == ExifInterface.ORIENTATION_TRANSPOSE ||
+                        summary.orientation == ExifInterface.ORIENTATION_TRANSVERSE
+                    val expectedUprightW = if (jpgSwapsAxes) rawH else rawW
+                    val expectedUprightH = if (jpgSwapsAxes) rawW else rawH
+                    val rawIsLandscape = decodedRaw.width > decodedRaw.height
+                    val expectedIsPortrait = expectedUprightH > expectedUprightW && expectedUprightW > 0
+                    val expectedIsLandscape = expectedUprightW > expectedUprightH && expectedUprightH > 0
+
+                    return if ((rawIsLandscape && expectedIsPortrait) || (!rawIsLandscape && expectedIsLandscape)) {
+                        val isSwap = { o: Int ->
+                            o == ExifInterface.ORIENTATION_ROTATE_90 ||
+                                o == ExifInterface.ORIENTATION_ROTATE_270 ||
+                                o == ExifInterface.ORIENTATION_TRANSPOSE ||
+                                o == ExifInterface.ORIENTATION_TRANSVERSE
+                        }
+                        val rotationOp = when {
+                            isSwap(dngOrientation) -> dngOrientation
+                            isSwap(summary.orientation) -> summary.orientation
+                            else -> ExifInterface.ORIENTATION_ROTATE_90
+                        }
+                        val uprightRaw = applyExifOrientation(decodedRaw, rotationOp)
+                        if (uprightRaw !== decodedRaw) decodedRaw.recycle()
+                        uprightRaw
+                    } else if (summary.orientation == ExifInterface.ORIENTATION_ROTATE_180 &&
+                        dngOrientation != ExifInterface.ORIENTATION_ROTATE_180
+                    ) {
+                        val uprightRaw = applyExifOrientation(decodedRaw, ExifInterface.ORIENTATION_ROTATE_180)
+                        if (uprightRaw !== decodedRaw) decodedRaw.recycle()
+                        uprightRaw
+                    } else {
+                        decodedRaw
+                    }
+                }
+            }
+        }
+
         if (rawW <= 0 || rawH <= 0) return null
 
         var sampleSize = 1
@@ -173,6 +240,14 @@ object ExifPreserver {
             ExifInterface.ORIENTATION_ROTATE_270 -> m.postRotate(270f)
             ExifInterface.ORIENTATION_FLIP_HORIZONTAL -> m.preScale(-1f, 1f)
             ExifInterface.ORIENTATION_FLIP_VERTICAL -> m.preScale(1f, -1f)
+            ExifInterface.ORIENTATION_TRANSPOSE -> {
+                m.postRotate(90f)
+                m.postScale(-1f, 1f)
+            }
+            ExifInterface.ORIENTATION_TRANSVERSE -> {
+                m.postRotate(270f)
+                m.postScale(-1f, 1f)
+            }
             else -> return bmp
         }
         return Bitmap.createBitmap(bmp, 0, 0, bmp.width, bmp.height, m, true)

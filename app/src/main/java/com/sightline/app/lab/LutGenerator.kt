@@ -91,6 +91,101 @@ object LutGenerator {
     }
 
     /**
+     * Decomposes any built-in Oklab film look into an honest, human-editable LabAdjustments
+     * slider recipe ("Every look opens as sliders") so photographers can inspect and fine-tune
+     * exposure, tone, fade, 3-way color grading, and RGB calibration directly.
+     */
+    fun decomposePresetToAdjustments(preset: FilmLookPreset): LabAdjustments = when (preset) {
+        FilmLookPreset.NONE -> LabAdjustments()
+        FilmLookPreset.DAYLIGHT_400 -> LabAdjustments(
+            exposure = 0.08f, contrast = 0.14f, highlights = -0.18f, shadows = 0.16f,
+            temperature = 0.12f, tint = 0.04f, vibrance = 0.14f, fade = 0.06f,
+            shadowGrade = ColorGradeWheel(hueDeg = 205f, sat = 0.10f, lum = 0.02f),
+            highlightGrade = ColorGradeWheel(hueDeg = 42f, sat = 0.14f, lum = 0.02f)
+        )
+        FilmLookPreset.WARM_GOLD -> LabAdjustments(
+            exposure = 0.12f, contrast = 0.16f, highlights = -0.22f, shadows = 0.22f,
+            temperature = 0.34f, tint = 0.08f, vibrance = 0.22f, saturation = 0.08f, fade = 0.08f,
+            shadowGrade = ColorGradeWheel(hueDeg = 35f, sat = 0.14f, lum = 0.03f),
+            highlightGrade = ColorGradeWheel(hueDeg = 38f, sat = 0.26f, lum = 0.04f),
+            calRedSat = 0.12f, calBlueSat = -0.10f
+        )
+        FilmLookPreset.NIGHT_TUNGSTEN -> LabAdjustments(
+            exposure = -0.06f, contrast = 0.24f, highlights = -0.14f, shadows = -0.06f,
+            temperature = -0.34f, tint = -0.08f, vibrance = 0.18f, fade = 0.04f,
+            shadowGrade = ColorGradeWheel(hueDeg = 200f, sat = 0.30f, lum = -0.04f),
+            highlightGrade = ColorGradeWheel(hueDeg = 45f, sat = 0.14f, lum = 0.02f),
+            calBlueHue = -0.18f, calBlueSat = 0.16f
+        )
+        FilmLookPreset.SOFT_PASTEL -> LabAdjustments(
+            exposure = 0.22f, contrast = -0.18f, highlights = -0.26f, shadows = 0.34f,
+            temperature = 0.08f, tint = 0.10f, vibrance = -0.10f, saturation = -0.16f, fade = 0.22f,
+            shadowGrade = ColorGradeWheel(hueDeg = 165f, sat = 0.12f, lum = 0.08f),
+            highlightGrade = ColorGradeWheel(hueDeg = 35f, sat = 0.12f, lum = 0.04f)
+        )
+        FilmLookPreset.EDITORIAL_MUTE -> LabAdjustments(
+            exposure = -0.08f, contrast = 0.26f, highlights = -0.20f, shadows = -0.14f,
+            blacks = -0.18f, temperature = 0.06f, vibrance = -0.24f, saturation = -0.22f, fade = 0.08f,
+            shadowGrade = ColorGradeWheel(hueDeg = 220f, sat = 0.10f, lum = -0.05f),
+            midtoneGrade = ColorGradeWheel(hueDeg = 38f, sat = 0.08f, lum = 0f)
+        )
+        FilmLookPreset.CRISP_CLEAN -> LabAdjustments(
+            exposure = 0.06f, contrast = 0.22f, highlights = -0.08f, shadows = 0.12f,
+            whites = 0.14f, blacks = -0.10f, vibrance = 0.18f, sharpen = 0.22f
+        )
+        FilmLookPreset.GOLDEN_DUSK -> LabAdjustments(
+            exposure = -0.04f, contrast = 0.18f, highlights = -0.24f, shadows = 0.14f,
+            temperature = 0.28f, tint = 0.16f, vibrance = 0.18f, fade = 0.12f,
+            shadowGrade = ColorGradeWheel(hueDeg = 235f, sat = 0.22f, lum = -0.02f),
+            highlightGrade = ColorGradeWheel(hueDeg = 28f, sat = 0.28f, lum = 0.02f)
+        )
+        FilmLookPreset.CINE_TEAL -> LabAdjustments(
+            exposure = -0.04f, contrast = 0.28f, highlights = -0.18f, shadows = 0.08f,
+            temperature = -0.10f, tint = -0.06f, vibrance = 0.16f, fade = 0.06f,
+            shadowGrade = ColorGradeWheel(hueDeg = 188f, sat = 0.34f, lum = -0.04f),
+            highlightGrade = ColorGradeWheel(hueDeg = 32f, sat = 0.24f, lum = 0.02f),
+            calRedHue = 0.10f, calBlueHue = -0.22f, calBlueSat = 0.16f
+        )
+        FilmLookPreset.HONEY_GLOW -> LabAdjustments(
+            exposure = 0.14f, contrast = -0.06f, highlights = -0.20f, shadows = 0.24f,
+            temperature = 0.30f, tint = 0.06f, vibrance = 0.12f, fade = 0.16f,
+            midtoneGrade = ColorGradeWheel(hueDeg = 42f, sat = 0.22f, lum = 0.04f),
+            highlightGrade = ColorGradeWheel(hueDeg = 46f, sat = 0.20f, lum = 0.04f)
+        )
+        FilmLookPreset.SIENNA_EARTH -> LabAdjustments(
+            exposure = -0.06f, contrast = 0.24f, highlights = -0.16f, shadows = -0.08f,
+            temperature = 0.26f, tint = 0.12f, vibrance = 0.14f, saturation = -0.06f, fade = 0.08f,
+            shadowGrade = ColorGradeWheel(hueDeg = 18f, sat = 0.22f, lum = -0.04f),
+            midtoneGrade = ColorGradeWheel(hueDeg = 24f, sat = 0.16f, lum = 0f),
+            calRedHue = -0.08f, calGreenSat = -0.16f
+        )
+        FilmLookPreset.ARCHIVE_74 -> LabAdjustments(
+            exposure = 0.06f, contrast = -0.12f, highlights = -0.24f, shadows = 0.20f,
+            temperature = 0.22f, tint = 0.04f, vibrance = -0.20f, saturation = -0.24f, fade = 0.34f,
+            shadowGrade = ColorGradeWheel(hueDeg = 48f, sat = 0.18f, lum = 0.08f),
+            highlightGrade = ColorGradeWheel(hueDeg = 44f, sat = 0.22f, lum = -0.02f)
+        )
+        FilmLookPreset.VELVET_CHROME -> LabAdjustments(
+            exposure = -0.04f, contrast = 0.34f, highlights = -0.10f, shadows = -0.18f,
+            whites = 0.12f, blacks = -0.20f, vibrance = 0.34f, saturation = 0.22f, sharpen = 0.16f,
+            calRedSat = 0.18f, calGreenSat = 0.14f, calBlueSat = 0.16f
+        )
+        FilmLookPreset.BLEACH_BYPASS -> LabAdjustments(
+            exposure = -0.06f, contrast = 0.44f, highlights = 0.10f, shadows = -0.24f,
+            blacks = -0.18f, temperature = -0.08f, vibrance = -0.42f, saturation = -0.52f, sharpen = 0.20f,
+            shadowGrade = ColorGradeWheel(hueDeg = 210f, sat = 0.16f, lum = -0.06f)
+        )
+        FilmLookPreset.CLASSIC_MONO -> LabAdjustments(
+            exposure = 0.0f, contrast = 0.30f, highlights = -0.12f, shadows = 0.06f,
+            blacks = -0.14f, saturation = -1.0f, fade = 0.08f, sharpen = 0.14f
+        )
+        FilmLookPreset.HIGH_KEY_MONO -> LabAdjustments(
+            exposure = 0.30f, contrast = 0.16f, highlights = 0.14f, shadows = 0.32f,
+            whites = 0.18f, saturation = -1.0f, fade = 0.14f
+        )
+    }
+
+    /**
      * Bakes the active PhotoRecipe color grade + base 3D LUT into a standard Adobe .cube string.
      */
     fun exportToCubeString(

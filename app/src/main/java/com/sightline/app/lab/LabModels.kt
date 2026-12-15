@@ -228,5 +228,7 @@ data class PhotoRecipe(
     val captionText: String = "",
     val captionFont: CaptionFont = CaptionFont.NONE,
     val seed: Int = 1337,
-    val beforeFramePath: String? = null
+    val beforeFramePath: String? = null,
+    val beforeFrameBox: com.sightline.app.domain.NormBox? = null,
+    val rawDngPath: String? = null
 )

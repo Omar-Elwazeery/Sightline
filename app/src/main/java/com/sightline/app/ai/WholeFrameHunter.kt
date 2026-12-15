@@ -57,14 +57,41 @@ object WholeFrameHunter {
         width: Int,
         height: Int,
         scene: SceneFeatures,
-        maxCandidates: Int = 3
+        maxCandidates: Int = 3,
+        saliencyMap: SaliencyMap? = null,
+        foregroundMask: FloatArray? = null,
+        maskWidth: Int = 0,
+        maskHeight: Int = 0
     ): List<HuntRecommendation> {
         if (width < 24 || height < 24 || luma.size < width * height || maxCandidates <= 0) return emptyList()
         val geo = scene.geometry
         if (geo.meanLuma < 16f && scene.faces.isEmpty() && scene.objects.isEmpty()) return emptyList()
 
         val hasColor = argb.size >= width * height
+        val computedSaliency = saliencyMap ?: SaliencyMapExtractor.extract(luma, argb, width, height)
+        val hasFgMask = foregroundMask != null && maskWidth > 4 && maskHeight > 4 && foregroundMask.size >= maskWidth * maskHeight
         val candidates = mutableListOf<ScoredCandidate>()
+        // The selfie segmenter marks any near object as foreground, so it only counts as a
+        // person signal when something else (a face or person-type label) confirms a human.
+        val personEvidence = scene.faces.isNotEmpty() || SubjectLabelJudge.hasPersonEvidence(scene.labels)
+
+        fun sampleFgMask(nx: Float, ny: Float): Float {
+            if (!hasFgMask || foregroundMask == null) return 0f
+            val x0 = ((nx - 0.055f) * (maskWidth - 1)).toInt().coerceIn(0, maskWidth - 1)
+            val x1 = ((nx + 0.055f) * (maskWidth - 1)).toInt().coerceIn(x0, maskWidth - 1)
+            val y0 = ((ny - 0.055f) * (maskHeight - 1)).toInt().coerceIn(0, maskHeight - 1)
+            val y1 = ((ny + 0.055f) * (maskHeight - 1)).toInt().coerceIn(y0, maskHeight - 1)
+            var sum = 0f
+            var cnt = 0
+            for (y in y0..y1) {
+                val row = y * maskWidth
+                for (x in x0..x1) {
+                    sum += foregroundMask[row + x]
+                    cnt++
+                }
+            }
+            return if (cnt > 0) (sum / cnt).coerceIn(0f, 1f) else 0f
+        }
 
         // 1. Score explicit ML Kit faces inside usable interior zone
         for (face in scene.faces) {
@@ -138,6 +165,10 @@ object WholeFrameHunter {
                     cs.highlightPop * 0.35f +
                     cm.skinRatio * 1.25f
 
+                val saliencyBoost = computedSaliency.sampleRegionMean(nx, ny) * 0.58f
+                val fgConf = sampleFgMask(nx, ny)
+                val fgBoost = if (personEvidence && fgConf >= 0.45f) (fgConf - 0.35f) * 1.35f else 0f
+
                 val offCenterDist = hypot((nx - 0.5f).toDouble(), (ny - 0.5f).toDouble()).toFloat()
                 val offCenterBonus = if (offCenterDist in 0.08f..0.38f) 0.18f else 0f
 
@@ -150,13 +181,13 @@ object WholeFrameHunter {
                     0f
                 }
 
-                val score = figureGround + lightAndColor + offCenterBonus + thirdsBonus + vanishingBonus -
+                val score = figureGround + lightAndColor + saliencyBoost + fgBoost + offCenterBonus + thirdsBonus + vanishingBonus -
                     cs.perimeterCut * 0.35f
 
                 if (score <= 0.14f) continue
 
                 val style = when {
-                    cm.skinRatio >= 0.24f -> "Portrait"
+                    personEvidence && (cm.skinRatio >= 0.24f || fgConf >= 0.62f) -> "Portrait"
                     geo.convergingLinesScore >= 0.28f && vanishingBonus > 0.14f -> "Perspective"
                     cm.colorSeparation >= 0.20f || cm.chromaPop >= 0.32f || cs.tonalRichness >= 0.38f -> "Light & Color"
                     else -> "Detail"
@@ -168,7 +199,7 @@ object WholeFrameHunter {
                     else -> elevationHeadline(ny, "Frame focal spot")
                 }
                 val zoom = when {
-                    cm.skinRatio > 0.22f -> 1.9f
+                    style == "Portrait" -> 1.9f
                     style == "Light & Color" -> 1.7f
                     else -> 2.1f
                 }

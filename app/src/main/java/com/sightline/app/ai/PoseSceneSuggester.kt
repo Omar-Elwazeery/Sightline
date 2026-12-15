@@ -32,8 +32,12 @@ object PoseSceneSuggester {
             }
         }
 
-        // 1. Two or more faces -> Couples poses first
-        if (scene.faces.size >= 2) {
+        // 1. Three or more faces -> Group poses first; two faces -> Couples poses first
+        if (scene.faces.size >= 3) {
+            addPose("group_trio_huddle", "3+ people detected · tight group")
+            addPose("group_street_crew", "3+ people detected · editorial stance")
+            addPose("group_stair_tier", "3+ people detected · layered levels")
+        } else if (scene.faces.size == 2) {
             addPose("couple_side_lean", "2 people detected · natural pairing")
             addPose("couple_back_hug", "2 people detected · warm embrace")
             addPose("couple_walk_together", "2 people detected · candid motion")

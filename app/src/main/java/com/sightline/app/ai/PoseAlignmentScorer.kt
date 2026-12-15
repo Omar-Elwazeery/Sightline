@@ -42,11 +42,20 @@ object PoseAlignmentScorer {
         }
 
         val primaryMapped = template.joints.mapValues { (_, pt) -> transform.mapPoint(pt) }
-        val primaryResult = scoreJointMap(detected, template.id, primaryMapped, confidenceMap)
-        val partnerRaw = template.partnerJoints ?: return primaryResult
-        val partnerMapped = partnerRaw.mapValues { (_, pt) -> transform.mapPoint(pt) }
-        val partnerResult = scoreJointMap(detected, template.id, partnerMapped, confidenceMap)
-        return if (partnerResult.score > primaryResult.score) partnerResult else primaryResult
+        var best = scoreJointMap(detected, template.id, primaryMapped, confidenceMap)
+        val partnerRaw = template.partnerJoints
+        if (partnerRaw != null) {
+            val partnerMapped = partnerRaw.mapValues { (_, pt) -> transform.mapPoint(pt) }
+            val partnerResult = scoreJointMap(detected, template.id, partnerMapped, confidenceMap)
+            if (partnerResult.score > best.score) best = partnerResult
+        }
+        for (extra in template.extraFigures) {
+            if (extra.joints.isEmpty()) continue
+            val mapped = extra.joints.mapValues { (_, pt) -> transform.mapPoint(pt) }
+            val res = scoreJointMap(detected, template.id, mapped, confidenceMap)
+            if (res.score > best.score) best = res
+        }
+        return best
     }
 
     private fun scoreJointMap(

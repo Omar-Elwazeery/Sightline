@@ -28,6 +28,7 @@ data class LimbSegment(
 
 enum class PoseCategory(val label: String) {
     COUPLES("Couples"),
+    GROUPS("Groups"),
     PORTRAIT("Portrait"),
     STANDING("Standing"),
     SEATED("Seated"),
@@ -48,6 +49,12 @@ data class PoseTransform(
     )
 }
 
+data class PoseFigure(
+    val joints: Map<PoseJoint, NormPoint>,
+    val silhouetteSegments: List<Pair<PoseJoint, PoseJoint>>,
+    val headRadius: Float = 0.050f
+)
+
 data class PoseTemplate(
     val id: String,
     val name: String,
@@ -57,7 +64,8 @@ data class PoseTemplate(
     val headRadius: Float = 0.055f,
     val partnerJoints: Map<PoseJoint, NormPoint>? = null,
     val partnerSilhouetteSegments: List<Pair<PoseJoint, PoseJoint>> = emptyList(),
-    val partnerHeadRadius: Float = 0.052f
+    val partnerHeadRadius: Float = 0.052f,
+    val extraFigures: List<PoseFigure> = emptyList()
 )
 
 object PoseSkeletonSpec {
