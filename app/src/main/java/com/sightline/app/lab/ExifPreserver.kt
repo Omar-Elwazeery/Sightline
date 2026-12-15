@@ -64,8 +64,10 @@ object ExifPreserver {
             context.contentResolver.openInputStream(uri)?.use { stream ->
                 val exif = ExifInterface(stream)
                 val focal35 = exif.getAttribute(ExifInterface.TAG_FOCAL_LENGTH_IN_35MM_FILM)
+                    ?.trim()
+                    ?.takeIf { (it.toIntOrNull() ?: 0) > 0 }
                     ?: exif.getAttributeDouble(ExifInterface.TAG_FOCAL_LENGTH, -1.0)
-                        .takeIf { it > 0 }?.let { "%.0f".format(it) }
+                        .takeIf { it > 0.5 }?.let { "%.0f".format(it) }
                 val fNum = exif.getAttributeDouble(ExifInterface.TAG_F_NUMBER, -1.0)
                     .takeIf { it > 0 }?.let {
                         if (it == it.toInt().toDouble()) "${it.toInt()}" else "%.1f".format(it)

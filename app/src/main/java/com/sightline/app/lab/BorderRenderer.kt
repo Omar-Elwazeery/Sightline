@@ -32,25 +32,49 @@ data class BorderLayout(
  */
 object BorderRenderer {
 
-    fun computeLayout(imgW: Int, imgH: Int, style: BorderStyle): BorderLayout {
+    fun computeLayout(
+        imgW: Int,
+        imgH: Int,
+        style: BorderStyle,
+        borderSize: Float = 1.0f,
+        hasCaption: Boolean = false
+    ): BorderLayout {
         val w = max(1, imgW)
         val h = max(1, imgH)
         val shortEdge = min(w, h).toFloat()
+        val k = borderSize.coerceIn(0.4f, 1.8f)
+        val captionExtra = if (hasCaption) (shortEdge * 0.065f).roundToInt().coerceAtLeast(24) else 0
 
         return when (style) {
-            BorderStyle.NONE, BorderStyle.DATE_STAMP -> BorderLayout(
-                canvasWidth = w,
-                canvasHeight = h,
-                left = 0f,
-                top = 0f,
-                right = w.toFloat(),
-                bottom = h.toFloat()
-            )
+            BorderStyle.NONE, BorderStyle.DATE_STAMP -> {
+                if (!hasCaption) {
+                    BorderLayout(
+                        canvasWidth = w,
+                        canvasHeight = h,
+                        left = 0f,
+                        top = 0f,
+                        right = w.toFloat(),
+                        bottom = h.toFloat()
+                    )
+                } else {
+                    val side = (shortEdge * 0.04f * k).roundToInt().coerceAtLeast(12)
+                    val bottom = side + captionExtra
+                    BorderLayout(
+                        canvasWidth = w + side * 2,
+                        canvasHeight = h + side + bottom,
+                        left = side.toFloat(),
+                        top = side.toFloat(),
+                        right = (side + w).toFloat(),
+                        bottom = (side + h).toFloat()
+                    )
+                }
+            }
             BorderStyle.PLAIN_WHITE, BorderStyle.PLAIN_BLACK, BorderStyle.PAPER -> {
-                val pad = (shortEdge * 0.055f).roundToInt().coerceAtLeast(16)
+                val pad = (shortEdge * 0.055f * k).roundToInt().coerceAtLeast(12)
+                val bot = pad + captionExtra
                 BorderLayout(
                     canvasWidth = w + pad * 2,
-                    canvasHeight = h + pad * 2,
+                    canvasHeight = h + pad + bot,
                     left = pad.toFloat(),
                     top = pad.toFloat(),
                     right = (pad + w).toFloat(),
@@ -58,9 +82,9 @@ object BorderRenderer {
                 )
             }
             BorderStyle.GALLERY_MAT -> {
-                val padSide = (shortEdge * 0.115f).roundToInt().coerceAtLeast(32)
-                val padTop = (shortEdge * 0.115f).roundToInt().coerceAtLeast(32)
-                val padBot = (shortEdge * 0.145f).roundToInt().coerceAtLeast(42)
+                val padSide = (shortEdge * 0.115f * k).roundToInt().coerceAtLeast(20)
+                val padTop = (shortEdge * 0.115f * k).roundToInt().coerceAtLeast(20)
+                val padBot = (shortEdge * 0.145f * k).roundToInt().coerceAtLeast(28) + captionExtra
                 BorderLayout(
                     canvasWidth = w + padSide * 2,
                     canvasHeight = h + padTop + padBot,
@@ -71,8 +95,8 @@ object BorderRenderer {
                 )
             }
             BorderStyle.SPECS -> {
-                val side = (shortEdge * 0.052f).roundToInt().coerceAtLeast(16)
-                val bottom = (shortEdge * 0.155f).roundToInt().coerceAtLeast(60)
+                val side = (shortEdge * 0.052f * k).roundToInt().coerceAtLeast(12)
+                val bottom = (shortEdge * 0.155f * k).roundToInt().coerceAtLeast(48) + if (hasCaption) (captionExtra / 2) else 0
                 BorderLayout(
                     canvasWidth = w + side * 2,
                     canvasHeight = h + side + bottom,
@@ -83,8 +107,8 @@ object BorderRenderer {
                 )
             }
             BorderStyle.INSTANT -> {
-                val side = (shortEdge * 0.068f).roundToInt().coerceAtLeast(22)
-                val bottom = (shortEdge * 0.23f).roundToInt().coerceAtLeast(74)
+                val side = (shortEdge * 0.068f * k).roundToInt().coerceAtLeast(16)
+                val bottom = (shortEdge * 0.23f * k).roundToInt().coerceAtLeast(56)
                 BorderLayout(
                     canvasWidth = w + side * 2,
                     canvasHeight = h + side + bottom,
@@ -95,8 +119,8 @@ object BorderRenderer {
                 )
             }
             BorderStyle.FILM_STRIP -> {
-                val side = (shortEdge * 0.092f).roundToInt().coerceAtLeast(24)
-                val topBot = (shortEdge * 0.045f).roundToInt().coerceAtLeast(14)
+                val side = (shortEdge * 0.092f * k).roundToInt().coerceAtLeast(18)
+                val topBot = (shortEdge * 0.045f * k).roundToInt().coerceAtLeast(10)
                 BorderLayout(
                     canvasWidth = w + side * 2,
                     canvasHeight = h + topBot * 2,
@@ -107,8 +131,8 @@ object BorderRenderer {
                 )
             }
             BorderStyle.NEGATIVE -> {
-                val side = (shortEdge * 0.048f).roundToInt().coerceAtLeast(16)
-                val topBot = (shortEdge * 0.105f).roundToInt().coerceAtLeast(30)
+                val side = (shortEdge * 0.048f * k).roundToInt().coerceAtLeast(12)
+                val topBot = (shortEdge * 0.105f * k).roundToInt().coerceAtLeast(22)
                 BorderLayout(
                     canvasWidth = w + side * 2,
                     canvasHeight = h + topBot * 2,
@@ -125,10 +149,15 @@ object BorderRenderer {
         photo: Bitmap,
         style: BorderStyle,
         exif: ExifSummary,
-        seed: Int = 1337
+        seed: Int = 1337,
+        borderSize: Float = 1.0f,
+        captionText: String = "",
+        captionFont: CaptionFont = CaptionFont.NONE
     ): Bitmap {
-        if (style == BorderStyle.NONE) return photo
-        val layout = computeLayout(photo.width, photo.height, style)
+        val cleanCaption = captionText.trim()
+        val hasCaption = cleanCaption.isNotEmpty()
+        if (style == BorderStyle.NONE && !hasCaption) return photo
+        val layout = computeLayout(photo.width, photo.height, style, borderSize, hasCaption)
         val out = Bitmap.createBitmap(layout.canvasWidth, layout.canvasHeight, Bitmap.Config.ARGB_8888)
         val canvas = Canvas(out)
         val shortEdge = min(photo.width, photo.height).toFloat()
@@ -136,30 +165,38 @@ object BorderRenderer {
         val imgRect = layout.toRectF()
 
         when (style) {
-            BorderStyle.NONE -> Unit
+            BorderStyle.NONE -> {
+                canvas.drawColor(Color.parseColor("#FAF8F2"))
+                canvas.drawBitmap(photo, null, imgRect, null)
+                drawEditorialCaption(canvas, layout, cleanCaption, captionFont, shortEdge, isDarkFrame = false)
+            }
             BorderStyle.PLAIN_WHITE -> {
                 canvas.drawColor(Color.parseColor("#FAF8F2"))
                 canvas.drawBitmap(photo, null, imgRect, null)
+                if (hasCaption) drawEditorialCaption(canvas, layout, cleanCaption, captionFont, shortEdge, isDarkFrame = false)
             }
             BorderStyle.PLAIN_BLACK -> {
                 canvas.drawColor(Color.parseColor("#0A0A09"))
                 canvas.drawBitmap(photo, null, imgRect, null)
+                if (hasCaption) drawEditorialCaption(canvas, layout, cleanCaption, captionFont, shortEdge, isDarkFrame = true)
             }
             BorderStyle.PAPER -> {
                 canvas.drawColor(Color.parseColor("#F2EDE2"))
                 drawPaperFibers(canvas, layout, shortEdge, seed)
                 canvas.drawBitmap(photo, null, imgRect, null)
                 drawPaperDeckleAndDust(canvas, layout, shortEdge, seed)
+                if (hasCaption) drawEditorialCaption(canvas, layout, cleanCaption, captionFont, shortEdge, isDarkFrame = false)
             }
             BorderStyle.GALLERY_MAT -> {
                 canvas.drawColor(Color.parseColor("#F5F2EA"))
                 drawMuseumMatBevel(canvas, layout, shortEdge)
                 canvas.drawBitmap(photo, null, imgRect, null)
+                if (hasCaption) drawEditorialCaption(canvas, layout, cleanCaption, captionFont, shortEdge, isDarkFrame = false)
             }
             BorderStyle.SPECS -> {
                 canvas.drawColor(Color.parseColor("#FAF8F2"))
                 canvas.drawBitmap(photo, null, imgRect, null)
-                drawSpecsFooter(canvas, layout, exif, shortEdge)
+                drawSpecsFooter(canvas, layout, exif, shortEdge, cleanCaption, captionFont)
             }
             BorderStyle.INSTANT -> {
                 canvas.drawColor(Color.parseColor("#F4F0E6"))
@@ -170,14 +207,17 @@ object BorderRenderer {
                     strokeWidth = max(1f, shortEdge * 0.0018f)
                 }
                 canvas.drawRect(imgRect, innerBevel)
+                val footerText = if (hasCaption) cleanCaption else exif.formatRetroDate()
                 val paint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
                     color = Color.parseColor("#2A2824")
                     textSize = shortEdge * 0.032f
-                    typeface = Typeface.create(Typeface.SERIF, Typeface.ITALIC)
+                    typeface = resolveCaptionTypeface(
+                        if (captionFont == CaptionFont.NONE) CaptionFont.EDITORIAL_ITALIC else captionFont
+                    )
                     textAlign = Paint.Align.CENTER
                 }
                 val footerY = layout.bottom + (layout.canvasHeight - layout.bottom) * 0.56f
-                canvas.drawText(exif.formatRetroDate(), layout.canvasWidth * 0.5f, footerY, paint)
+                canvas.drawText(footerText, layout.canvasWidth * 0.5f, footerY, paint)
             }
             BorderStyle.FILM_STRIP -> {
                 canvas.drawColor(Color.parseColor("#11100E"))
@@ -190,11 +230,44 @@ object BorderRenderer {
                 drawHorizontalNegativeSprockets(canvas, layout, shortEdge, seed)
             }
             BorderStyle.DATE_STAMP -> {
+                if (hasCaption) {
+                    canvas.drawColor(Color.parseColor("#FAF8F2"))
+                }
                 canvas.drawBitmap(photo, null, imgRect, null)
                 drawSevenSegmentDate(canvas, layout, exif, shortEdge)
+                if (hasCaption) drawEditorialCaption(canvas, layout, cleanCaption, captionFont, shortEdge, isDarkFrame = false)
             }
         }
         return out
+    }
+
+    private fun resolveCaptionTypeface(font: CaptionFont): Typeface = when (font) {
+        CaptionFont.NONE, CaptionFont.SERIF_CLASSIC -> Typeface.create(Typeface.SERIF, Typeface.NORMAL)
+        CaptionFont.EDITORIAL_ITALIC -> Typeface.create(Typeface.SERIF, Typeface.ITALIC)
+        CaptionFont.TYPEWRITER_MONO -> Typeface.MONOSPACE
+        CaptionFont.MINIMAL_SANS -> Typeface.create("sans-serif-light", Typeface.NORMAL)
+        CaptionFont.HANDWRITTEN_SCRIPT -> Typeface.create("cursive", Typeface.ITALIC)
+    }
+
+    private fun drawEditorialCaption(
+        canvas: Canvas,
+        layout: BorderLayout,
+        caption: String,
+        font: CaptionFont,
+        shortEdge: Float,
+        isDarkFrame: Boolean
+    ) {
+        val footerTop = layout.bottom
+        val footerH = (layout.canvasHeight - footerTop).coerceAtLeast(16f)
+        val paint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+            color = if (isDarkFrame) Color.parseColor("#EAE6DC") else Color.parseColor("#24221F")
+            textSize = (shortEdge * 0.029f).coerceAtMost(footerH * 0.52f)
+            typeface = resolveCaptionTypeface(font)
+            textAlign = Paint.Align.CENTER
+            letterSpacing = if (font == CaptionFont.MINIMAL_SANS || font == CaptionFont.TYPEWRITER_MONO) 0.08f else 0.02f
+        }
+        val textY = footerTop + footerH * 0.58f
+        canvas.drawText(caption, layout.canvasWidth * 0.5f, textY, paint)
     }
 
     private fun drawPaperFibers(canvas: Canvas, layout: BorderLayout, shortEdge: Float, seed: Int) {
@@ -279,13 +352,25 @@ object BorderRenderer {
         }
     }
 
-    private fun drawSpecsFooter(canvas: Canvas, layout: BorderLayout, exif: ExifSummary, shortEdge: Float) {
+    private fun drawSpecsFooter(
+        canvas: Canvas,
+        layout: BorderLayout,
+        exif: ExifSummary,
+        shortEdge: Float,
+        caption: String = "",
+        captionFont: CaptionFont = CaptionFont.NONE
+    ) {
         val footerTop = layout.bottom
         val footerH = layout.canvasHeight - footerTop
+        val titleText = if (caption.isNotBlank()) caption else exif.formatCameraLine().uppercase()
         val titlePaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
             color = Color.parseColor("#181715")
             textSize = shortEdge * 0.030f
-            typeface = Typeface.create(Typeface.SERIF, Typeface.BOLD)
+            typeface = if (caption.isNotBlank() && captionFont != CaptionFont.NONE) {
+                resolveCaptionTypeface(captionFont)
+            } else {
+                Typeface.create(Typeface.SERIF, Typeface.BOLD)
+            }
             textAlign = Paint.Align.CENTER
             letterSpacing = 0.06f
         }
@@ -304,7 +389,7 @@ object BorderRenderer {
             letterSpacing = 0.05f
         }
         val cx = layout.canvasWidth * 0.5f
-        canvas.drawText(exif.formatCameraLine().uppercase(), cx, footerTop + footerH * 0.40f, titlePaint)
+        canvas.drawText(titleText, cx, footerTop + footerH * 0.40f, titlePaint)
         val ruleY = footerTop + footerH * 0.53f
         val halfSpan = shortEdge * 0.14f
         canvas.drawLine(cx - halfSpan, ruleY, cx - halfSpan * 0.14f, ruleY, rulePaint)

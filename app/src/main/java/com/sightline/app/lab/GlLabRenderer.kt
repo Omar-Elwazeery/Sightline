@@ -457,6 +457,9 @@ void main() {
             GLES30.glUniform2f(GLES30.glGetUniformLocation(program, "uWbTempTint"), adj.temperature, adj.tint)
             GLES30.glUniform1f(GLES30.glGetUniformLocation(program, "uVibrance"), adj.vibrance)
             GLES30.glUniform1f(GLES30.glGetUniformLocation(program, "uSaturation"), adj.saturation)
+            GLES30.glUniform1f(GLES30.glGetUniformLocation(program, "uFade"), adj.fade)
+            GLES30.glUniform3f(GLES30.glGetUniformLocation(program, "uCalHue"), adj.calRedHue, adj.calGreenHue, adj.calBlueHue)
+            GLES30.glUniform3f(GLES30.glGetUniformLocation(program, "uCalSat"), adj.calRedSat, adj.calGreenSat, adj.calBlueSat)
 
             val hArr = FloatArray(8) { adj.hsl.getOrNull(it)?.hueShift ?: 0f }
             val sArr = FloatArray(8) { adj.hsl.getOrNull(it)?.satDelta ?: 0f }
@@ -492,13 +495,18 @@ void main() {
             GLES30.glBindTexture(GLES30.GL_TEXTURE_2D, developedTex)
             GLES30.glUniform1i(GLES30.glGetUniformLocation(program, "uDeveloped"), 0)
             GLES30.glUniform2f(GLES30.glGetUniformLocation(program, "uTexelSize"), 1f / max(1, width), 1f / max(1, height))
+            GLES30.glUniform1f(GLES30.glGetUniformLocation(program, "uSharpen"), adj.sharpen)
             GLES30.glUniform1f(GLES30.glGetUniformLocation(program, "uGrain"), adj.grain)
             GLES30.glUniform1f(GLES30.glGetUniformLocation(program, "uGrainSize"), adj.grainSize)
             GLES30.glUniform1f(GLES30.glGetUniformLocation(program, "uHalation"), adj.halation)
+            GLES30.glUniform1f(GLES30.glGetUniformLocation(program, "uHalationRadius"), adj.halationRadius)
             GLES30.glUniform1f(GLES30.glGetUniformLocation(program, "uBloom"), adj.bloom)
             GLES30.glUniform1f(GLES30.glGetUniformLocation(program, "uLightLeak"), adj.lightLeak)
+            GLES30.glUniform2f(GLES30.glGetUniformLocation(program, "uLeakPos"), adj.leakX, adj.leakY)
+            GLES30.glUniform1f(GLES30.glGetUniformLocation(program, "uLeakWarmth"), adj.leakWarmth)
             GLES30.glUniform1f(GLES30.glGetUniformLocation(program, "uDustScratches"), adj.dustScratches)
             GLES30.glUniform1f(GLES30.glGetUniformLocation(program, "uMotionBlur"), adj.motionBlur)
+            GLES30.glUniform1f(GLES30.glGetUniformLocation(program, "uMotionAngleRad"), Math.toRadians(adj.motionAngleDeg.toDouble()).toFloat())
             GLES30.glUniform1f(GLES30.glGetUniformLocation(program, "uAberration"), adj.aberration)
             GLES30.glUniform1f(GLES30.glGetUniformLocation(program, "uVignette"), adj.vignette)
             GLES30.glUniform1f(GLES30.glGetUniformLocation(program, "uSeed"), (seed % 1000).toFloat())
@@ -557,34 +565,23 @@ object CpuLabFallback {
         val kContrast = 1f + adj.contrast * 0.55f
         val useLut = recipe.look != FilmLookPreset.NONE || recipe.customLutPath != null
         val lutK = if (useLut) adj.lookIntensity.coerceIn(0f, 1f) else 0f
-        val s = lut.size
         val rgbCurve = ToneCurves.sampleChannel(adj.curves.rgb, 256)
+        val rCurve = ToneCurves.sampleChannel(adj.curves.red, 256)
+        val gCurve = ToneCurves.sampleChannel(adj.curves.green, 256)
+        val bCurve = ToneCurves.sampleChannel(adj.curves.blue, 256)
+        val gs = LutGenerator.wheelOffset(adj.shadowGrade)
+        val gm = LutGenerator.wheelOffset(adj.midtoneGrade)
+        val gh = LutGenerator.wheelOffset(adj.highlightGrade)
 
         for (i in pixels.indices) {
             val px = pixels[i]
-            var r = ((px shr 16) and 0xFF) / 255f * expGain
-            var g = ((px shr 8) and 0xFF) / 255f * expGain
-            var b = (px and 0xFF) / 255f * expGain
-            r = ((r - 0.5f) * kContrast + 0.5f).coerceIn(0f, 1f)
-            g = ((g - 0.5f) * kContrast + 0.5f).coerceIn(0f, 1f)
-            b = ((b - 0.5f) * kContrast + 0.5f).coerceIn(0f, 1f)
-            r = rgbCurve[(r * 255f).toInt().coerceIn(0, 255)]
-            g = rgbCurve[(g * 255f).toInt().coerceIn(0, 255)]
-            b = rgbCurve[(b * 255f).toInt().coerceIn(0, 255)]
-
-            if (lutK > 0.001f) {
-                val ri = (r * (s - 1)).toInt().coerceIn(0, s - 1)
-                val gi = (g * (s - 1)).toInt().coerceIn(0, s - 1)
-                val bi = (b * (s - 1)).toInt().coerceIn(0, s - 1)
-                val idx = ((bi * s + gi) * s + ri) * 3
-                val lr = (lut.rgbBytes[idx].toInt() and 0xFF) / 255f
-                val lg = (lut.rgbBytes[idx + 1].toInt() and 0xFF) / 255f
-                val lb = (lut.rgbBytes[idx + 2].toInt() and 0xFF) / 255f
-                r += lutK * (lr - r)
-                g += lutK * (lg - g)
-                b += lutK * (lb - b)
-            }
-
+            val rIn = ((px shr 16) and 0xFF) / 255f
+            val gIn = ((px shr 8) and 0xFF) / 255f
+            val bIn = (px and 0xFF) / 255f
+            val (r, g, b) = LutGenerator.evalDevelopColor(
+                rIn, gIn, bIn, adj, expGain, kContrast,
+                rgbCurve, rCurve, gCurve, bCurve, gs, gm, gh, lut, lutK
+            )
             pixels[i] = Color.argb(
                 255,
                 (r * 255f).toInt().coerceIn(0, 255),

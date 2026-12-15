@@ -27,6 +27,15 @@ class RecipeStoreTest {
                     lightLeak = 0.35f,
                     dustScratches = 0.22f,
                     motionBlur = 0.15f,
+                    fade = 0.24f,
+                    sharpen = 0.30f,
+                    calRedHue = 0.15f,
+                    calBlueSat = -0.20f,
+                    halationRadius = 0.72f,
+                    motionAngleDeg = 45f,
+                    leakX = 0.78f,
+                    leakY = 0.28f,
+                    leakWarmth = 0.85f,
                     curves = ToneCurves(
                         rgb = listOf(CurvePoint(0f, 0.03f), CurvePoint(0.5f, 0.55f), CurvePoint(1f, 0.98f))
                     ),
@@ -37,6 +46,9 @@ class RecipeStoreTest {
                     shadowGrade = ColorGradeWheel(hueDeg = 210f, sat = 0.3f, lum = -0.05f)
                 ),
                 border = BorderStyle.SPECS,
+                borderSize = 1.35f,
+                captionText = "Cairo · 35mm",
+                captionFont = CaptionFont.EDITORIAL_ITALIC,
                 seed = 777,
                 beforeFramePath = "/cache/before.jpg"
             )
@@ -48,12 +60,17 @@ class RecipeStoreTest {
             assertTrue(store.delete("rec_42"))
             assertTrue(store.listRecipes().isEmpty())
 
-            // Backward compatibility with v1 JSON missing lightLeak/dustScratches/motionBlur
+            // Backward compatibility with v1/v2 JSON missing v3 fields
             val legacyJson = """{"id":"rec_old","sourceUri":"content://x","createdAtMs":123,"look":"daylight_400","border":"specs","seed":1,"adjustments":{"exposure":0.2}}"""
             val parsedLegacy = RecipeStore.fromJson(legacyJson)
             assertEquals(0f, parsedLegacy.adjustments.lightLeak, 1e-4f)
             assertEquals(0f, parsedLegacy.adjustments.dustScratches, 1e-4f)
             assertEquals(0f, parsedLegacy.adjustments.motionBlur, 1e-4f)
+            assertEquals(0f, parsedLegacy.adjustments.fade, 1e-4f)
+            assertEquals(0.5f, parsedLegacy.adjustments.halationRadius, 1e-4f)
+            assertEquals(1.0f, parsedLegacy.borderSize, 1e-4f)
+            assertEquals("", parsedLegacy.captionText)
+            assertEquals(CaptionFont.NONE, parsedLegacy.captionFont)
         } finally {
             tmpDir.deleteRecursively()
         }

@@ -512,6 +512,28 @@ object CompositionGeometry {
             rasterizePixelSegment(mask, width, height, bx1, by1 - arm, bx1, by1, effMargin)
         }
 
+        val subject = coaching.subjectPoint
+        if (subject != null && (coaching.isSubjectPinned || coaching.modeTag == "Hunt" || coaching.modeTag == "Box")) {
+            val zoom = (coaching.suggestedZoomRatio ?: 1.8f).coerceIn(1.15f, 3.5f)
+            val span = (1f / zoom).coerceIn(0.28f, 0.78f)
+            val fw = (width - 1).toFloat()
+            val fh = (height - 1).toFloat()
+            val boxW = fw * span
+            val boxH = fh * span
+            val minL = 8f * pxPerDp
+            val maxL = (fw - minL - boxW).coerceAtLeast(minL)
+            val minT = 8f * pxPerDp
+            val maxT = (fh - minT - boxH).coerceAtLeast(minT)
+            val x0 = (subject.x * fw - boxW * 0.5f).coerceIn(minL, maxL)
+            val y0 = (subject.y * fh - boxH * 0.5f).coerceIn(minT, maxT)
+            val x1 = x0 + boxW
+            val y1 = y0 + boxH
+            rasterizePixelSegment(mask, width, height, x0, y0, x1, y0, effMargin)
+            rasterizePixelSegment(mask, width, height, x1, y0, x1, y1, effMargin)
+            rasterizePixelSegment(mask, width, height, x1, y1, x0, y1, effMargin)
+            rasterizePixelSegment(mask, width, height, x0, y1, x0, y0, effMargin)
+        }
+
         val target = coaching.targetPoint
         if (target != null) {
             val tx = target.x * (width - 1)

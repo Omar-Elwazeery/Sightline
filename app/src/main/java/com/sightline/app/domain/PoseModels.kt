@@ -1,7 +1,7 @@
 package com.sightline.app.domain
 
 /**
- * Canonical 13-joint skeleton model for offline pose guidance and silhouette rendering.
+ * Canonical 13-joint skeleton model for offline pose guidance and sculpted silhouette rendering.
  */
 enum class PoseJoint {
     NOSE,
@@ -27,10 +27,25 @@ data class LimbSegment(
 )
 
 enum class PoseCategory(val label: String) {
+    COUPLES("Couples"),
     PORTRAIT("Portrait"),
     STANDING("Standing"),
     SEATED("Seated"),
     CASUAL("Casual")
+}
+
+/**
+ * Interactive drag + pinch transform applied to pose templates in normalized viewfinder coordinates.
+ */
+data class PoseTransform(
+    val offsetX: Float = 0f,
+    val offsetY: Float = 0f,
+    val scale: Float = 1f
+) {
+    fun mapPoint(p: NormPoint): NormPoint = NormPoint(
+        x = ((p.x - 0.5f) * scale + 0.5f + offsetX).coerceIn(0.02f, 0.98f),
+        y = ((p.y - 0.5f) * scale + 0.5f + offsetY).coerceIn(0.02f, 0.98f)
+    )
 }
 
 data class PoseTemplate(
@@ -39,7 +54,10 @@ data class PoseTemplate(
     val category: PoseCategory,
     val joints: Map<PoseJoint, NormPoint>,
     val silhouetteSegments: List<Pair<PoseJoint, PoseJoint>>,
-    val headRadius: Float = 0.055f
+    val headRadius: Float = 0.055f,
+    val partnerJoints: Map<PoseJoint, NormPoint>? = null,
+    val partnerSilhouetteSegments: List<Pair<PoseJoint, PoseJoint>> = emptyList(),
+    val partnerHeadRadius: Float = 0.052f
 )
 
 object PoseSkeletonSpec {

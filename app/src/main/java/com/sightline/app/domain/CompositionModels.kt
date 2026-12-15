@@ -241,8 +241,11 @@ data class OverlayState(
     val pendingHuntNonce: Int = 0,
     val activePoseId: String? = null,
     val poseOpacity: Float = 0.45f,
+    val poseTransform: PoseTransform = PoseTransform(),
     val poseResult: PoseMatchResult? = null,
-    val activeAssignmentId: String? = null,
-    val completedAssignmentIds: Set<String> = emptySet(),
-    val beforeScanPath: String? = null
+    val beforeScanPath: String? = null,
+    val isDeviceSteady: Boolean = true,
+    val userLockedRule: Boolean = false,
+    val ghostMode: Boolean = true,
+    val showXPanMatte: Boolean = false
 )

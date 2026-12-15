@@ -5,6 +5,7 @@ import android.net.Uri
 import android.os.Build
 import android.os.Bundle
 import androidx.activity.ComponentActivity
+import androidx.activity.compose.BackHandler
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
 import androidx.compose.foundation.background
@@ -30,7 +31,6 @@ import com.sightline.app.data.OverlayStateHolder
 import com.sightline.app.lab.FilmLookPreset
 import com.sightline.app.lab.PhotoRecipe
 import com.sightline.app.lab.RecipeStore
-import com.sightline.app.lab.ui.ChallengesScreen
 import com.sightline.app.lab.ui.LabEditorScreen
 import com.sightline.app.lab.ui.LabGalleryScreen
 import com.sightline.app.ui.components.FloatingNavDock
@@ -42,9 +42,8 @@ import com.sightline.app.ui.theme.SightlineTheme
 import kotlinx.coroutines.flow.MutableStateFlow
 
 private enum class HomeTab(val label: String) {
-    COACH("Coach"),
+    COACH("Overlay"),
     LAB("Darkroom"),
-    CHALLENGES("Tasks"),
     PRO_CAM("Pro Cam")
 }
 
@@ -115,7 +114,7 @@ private fun SightlineRoot(
 
     val recipeStore = remember(context) { RecipeStore(context) }
     var recipes by remember { mutableStateOf(recipeStore.listRecipes()) }
-    var activeTab by rememberSaveable { mutableStateOf(HomeTab.COACH) }
+    var activeTab by rememberSaveable { mutableStateOf(HomeTab.PRO_CAM) }
     var editingRecipe by remember { mutableStateOf<PhotoRecipe?>(null) }
 
     LaunchedEffect(incomingUri) {
@@ -153,7 +152,8 @@ private fun SightlineRoot(
 
     if (activeTab == HomeTab.PRO_CAM) {
         ProCameraScreen(
-            onExitCamera = { activeTab = HomeTab.COACH },
+            onOpenDarkroom = { activeTab = HomeTab.LAB },
+            onOpenOverlayHub = { activeTab = HomeTab.COACH },
             onCapturedPhoto = { uri, look ->
                 editingRecipe = PhotoRecipe(
                     id = "rec_${System.currentTimeMillis()}",
@@ -168,11 +168,14 @@ private fun SightlineRoot(
         return
     }
 
+    BackHandler {
+        activeTab = HomeTab.PRO_CAM
+    }
+
     val dockItems = remember {
         listOf(
-            NavDockItem("Coach", SightlineIcons.Viewfinder),
+            NavDockItem("Overlay", SightlineIcons.Viewfinder),
             NavDockItem("Darkroom", SightlineIcons.FilmStrip),
-            NavDockItem("Tasks", SightlineIcons.CompassTarget),
             NavDockItem("Pro Cam", SightlineIcons.CameraAperture)
         )
     }
@@ -199,15 +202,10 @@ private fun SightlineRoot(
                 },
                 onDeleteRecipe = { id ->
                     recipeStore.delete(id)
+                    java.io.File(context.cacheDir, "thumbs")
+                        .listFiles { f -> f.name.startsWith("thumb_${id}_") }
+                        ?.forEach { it.delete() }
                     recipes = recipeStore.listRecipes()
-                }
-            )
-            HomeTab.CHALLENGES -> ChallengesScreen(
-                activeAssignmentId = state.activeAssignmentId,
-                completedIds = state.completedAssignmentIds,
-                onSelectAssignment = { assignment ->
-                    OverlayStateHolder.selectAssignment(assignment.id)
-                    activeTab = HomeTab.COACH
                 }
             )
             HomeTab.PRO_CAM -> Unit

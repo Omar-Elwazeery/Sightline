@@ -103,6 +103,7 @@ class CompositionOverlayService : Service() {
         windowManager = getSystemService(Context.WINDOW_SERVICE) as WindowManager
         prefs = OverlayStateHolder.init(this)
         horizonTracker = HorizonLevelTracker(this) { tilt, orientation ->
+            gridView?.updateLiveHorizonTilt(tilt, orientation)
             OverlayStateHolder.updateHorizonState(tilt, orientation)
         }
         gyroTracker = GyroMotionTracker(
@@ -111,9 +112,10 @@ class CompositionOverlayService : Service() {
             zoomFactorProvider = { OverlayStateHolder.state.value.coaching.suggestedZoomRatio ?: 1f },
             onGyroDelta = { dx, dy, _, isSteady, nowMs ->
                 isGyroSteady = isSteady
+                OverlayStateHolder.updateDeviceSteady(isSteady)
                 val predicted = subjectPredictor.onGyroDelta(dx, dy, nowMs)
                 if (predicted != null) {
-                    gridView?.updatePredictedSubject(predicted.point, predicted.box)
+                    gridView?.updatePredictedSubject(predicted.point, predicted.box, fromGyro = true)
                 }
             }
         )
@@ -256,6 +258,9 @@ class CompositionOverlayService : Service() {
                 onToggleGuides = {
                     OverlayStateHolder.setShowGuideLines(!OverlayStateHolder.state.value.showGuideLines)
                 },
+                onCycleRule = {
+                    OverlayStateHolder.cycleCompositionRule()
+                },
                 onToggleResize = {
                     OverlayStateHolder.setResizeMode(!OverlayStateHolder.state.value.isResizeMode)
                 },
@@ -279,6 +284,16 @@ class CompositionOverlayService : Service() {
                         addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_SINGLE_TOP)
                     }
                     startActivity(labIntent)
+                },
+                onToggleGhostMode = {
+                    OverlayStateHolder.setGhostMode(!OverlayStateHolder.state.value.ghostMode)
+                },
+                onToggleXPanMatte = {
+                    OverlayStateHolder.setShowXPanMatte(!OverlayStateHolder.state.value.showXPanMatte)
+                },
+                onExpandedStateChanged = {
+                    clampPillIntoScreenBounds()
+                    pillContainer?.post { clampPillIntoScreenBounds() }
                 },
                 onCloseOverlay = {
                     stopOverlayAndSelf()
@@ -304,6 +319,15 @@ class CompositionOverlayService : Service() {
 
             val container = RotatableOverlayContainer(this).apply {
                 addView(pill)
+                addOnLayoutChangeListener { _, left, top, right, bottom, oldLeft, oldTop, oldRight, oldBottom ->
+                    val newW = right - left
+                    val newH = bottom - top
+                    val oldW = oldRight - oldLeft
+                    val oldH = oldBottom - oldTop
+                    if (newW != oldW || newH != oldH) {
+                        clampPillIntoScreenBounds()
+                    }
+                }
             }
             val initialRot = OrientationMath.normalizeQuarterRotation(
                 OverlayStateHolder.state.value.deviceOrientationDegrees
@@ -349,12 +373,14 @@ class CompositionOverlayService : Service() {
                         val visualKey = state.coaching.subjectPoint to state.coaching.trackedBox
                         if (visualKey != lastVisualSubjectKey) {
                             lastVisualSubjectKey = visualKey
-                            subjectPredictor.onVisualAnchor(
+                            val pred = subjectPredictor.onVisualAnchor(
                                 point = state.coaching.subjectPoint,
                                 box = state.coaching.trackedBox,
                                 nowMs = android.os.SystemClock.elapsedRealtime(),
-                                isSteady = isGyroSteady
+                                isSteady = isGyroSteady,
+                                isDirectedTarget = state.coaching.isSubjectPinned || state.activeManualFrame != null
                             )
+                            gridView?.updatePredictedSubject(pred.point, pred.box, fromGyro = false)
                         }
                     } else {
                         lastVisualSubjectKey = null
@@ -440,10 +466,36 @@ class CompositionOverlayService : Service() {
                 x to y
             }
             else -> {
-                val x = ((screenW - containerW) / 2).coerceAtLeast(dp(12))
-                val y = dp(40)
-                x to y
+                if (OverlayStateHolder.state.value.ghostMode) {
+                    val x = (screenW - containerW - dp(10)).coerceAtLeast(dp(8))
+                    val y = (screenH * 0.22f).toInt().coerceIn(dp(36), (screenH - containerH - dp(36)).coerceAtLeast(dp(36)))
+                    x to y
+                } else {
+                    val x = ((screenW - containerW) / 2).coerceAtLeast(dp(12))
+                    val y = dp(40)
+                    x to y
+                }
             }
+        }
+    }
+
+    private fun clampPillIntoScreenBounds() {
+        val pc = pillContainer ?: return
+        val lp = pillLayoutParams ?: return
+        if (!pc.isAttachedToWindow) return
+        val (sw, sh) = getScreenSize()
+        pc.measure(
+            View.MeasureSpec.makeMeasureSpec(sw, View.MeasureSpec.AT_MOST),
+            View.MeasureSpec.makeMeasureSpec(sh, View.MeasureSpec.AT_MOST)
+        )
+        val cw = maxOf(pc.width, pc.measuredWidth)
+        val ch = maxOf(pc.height, pc.measuredHeight)
+        val clampedX = lp.x.coerceIn(0, (sw - cw).coerceAtLeast(0))
+        val clampedY = lp.y.coerceIn(dp(24), (sh - ch - dp(24)).coerceAtLeast(dp(24)))
+        if (clampedX != lp.x || clampedY != lp.y) {
+            lp.x = clampedX
+            lp.y = clampedY
+            runCatching { windowManager.updateViewLayout(pc, lp) }
         }
     }
 

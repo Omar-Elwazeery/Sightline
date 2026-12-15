@@ -21,7 +21,9 @@ data class GeometryFeatures(
     val saliencyCentroidX: Float = 0.5f,
     val saliencyCentroidY: Float = 0.5f,
     val saliencyConcentration: Float = 0f,
-    val meanLuma: Float = 128f
+    val meanLuma: Float = 128f,
+    val upperRegionInterest: Float = 0f,
+    val lowerRegionInterest: Float = 0f
 )
 
 /**
@@ -35,7 +37,8 @@ object GeometryFeatureExtractor {
         luma: ByteArray,
         width: Int,
         height: Int,
-        exclusionMask: BooleanArray? = null
+        exclusionMask: BooleanArray? = null,
+        argb: IntArray = IntArray(0)
     ): GeometryFeatures {
         if (width < 16 || height < 16 || luma.size < width * height) {
             return GeometryFeatures()
@@ -310,6 +313,66 @@ object GeometryFeatureExtractor {
             concentration = 0f
         }
 
+        // 7. Symmetrical, unbiased visual richness above vs below the horizon split
+        val splitY = (if (horizonStrength >= 0.22f) bestRow else height / 2)
+            .coerceIn(max(2, (height * 0.20f).toInt()), min(height - 3, (height * 0.80f).toInt()))
+        val hasColor = argb.size >= width * height
+
+        fun computeRegionInterest(yStart: Int, yEnd: Int): Float {
+            var count = 0
+            var lSum = 0.0
+            var lSqSum = 0.0
+            var edgeSum = 0.0
+            var satSum = 0.0
+            var rSum = 0.0; var gSum = 0.0; var bSum = 0.0
+            var rSq = 0.0; var gSq = 0.0; var bSq = 0.0
+            val y0 = max(1, yStart)
+            val y1 = min(height - 2, yEnd)
+            for (y in y0..y1 step 2) {
+                val row = y * width
+                for (x in 1 until width - 1 step 2) {
+                    if (isMasked(x, y)) continue
+                    val lv = pixel(x, y).toDouble()
+                    lSum += lv
+                    lSqSum += lv * lv
+                    val gx = abs(pixel(x + 1, y) - pixel(x - 1, y)).toDouble()
+                    val gy = abs(pixel(x, y + 1) - pixel(x, y - 1)).toDouble()
+                    edgeSum += gx + gy
+                    if (hasColor) {
+                        val p = argb[row + x]
+                        val r = ((p shr 16) and 0xFF).toDouble()
+                        val g = ((p shr 8) and 0xFF).toDouble()
+                        val b = (p and 0xFF).toDouble()
+                        val mx = max(r, max(g, b))
+                        val mn = min(r, min(g, b))
+                        if (mx > 18.0) satSum += (mx - mn) / mx
+                        rSum += r; gSum += g; bSum += b
+                        rSq += r * r; gSq += g * g; bSq += b * b
+                    }
+                    count++
+                }
+            }
+            if (count < 8) return 0f
+            val meanL = lSum / count
+            val lumaStd = sqrt(max(0.0, lSqSum / count - meanL * meanL))
+            val tonalRange = (lumaStd / 68.0).coerceIn(0.0, 1.0)
+            val detail = ((edgeSum / count) / 85.0).coerceIn(0.0, 1.0)
+            return if (hasColor) {
+                val meanSat = (satSum / count).coerceIn(0.0, 1.0)
+                val rStd = sqrt(max(0.0, rSq / count - (rSum / count) * (rSum / count)))
+                val gStd = sqrt(max(0.0, gSq / count - (gSum / count) * (gSum / count)))
+                val bStd = sqrt(max(0.0, bSq / count - (bSum / count) * (bSum / count)))
+                val rgbSpread = ((rStd + gStd + bStd) / (3.0 * 55.0)).coerceIn(0.0, 1.0)
+                val colorRichness = (0.65 * meanSat + 0.35 * rgbSpread).coerceIn(0.0, 1.0)
+                (0.40 * tonalRange + 0.30 * detail + 0.30 * colorRichness).toFloat().coerceIn(0f, 1f)
+            } else {
+                (0.55 * tonalRange + 0.45 * detail).toFloat().coerceIn(0f, 1f)
+            }
+        }
+
+        val upperRegionInterest = computeRegionInterest(1, splitY - 1)
+        val lowerRegionInterest = computeRegionInterest(splitY, height - 2)
+
         return GeometryFeatures(
             bilateralSymmetry = bilateralSymmetry,
             horizonStrength = horizonStrength,
@@ -323,7 +386,9 @@ object GeometryFeatureExtractor {
             saliencyCentroidX = cx,
             saliencyCentroidY = cy,
             saliencyConcentration = concentration,
-            meanLuma = meanLuma
+            meanLuma = meanLuma,
+            upperRegionInterest = upperRegionInterest,
+            lowerRegionInterest = lowerRegionInterest
         )
     }
 }

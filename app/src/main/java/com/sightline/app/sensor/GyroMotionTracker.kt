@@ -28,6 +28,7 @@ class GyroMotionTracker(
     private var isListening = false
     private var lastTimestampNs: Long = 0L
     private var rollingSpeedRms: Float = 0f
+    private var steadyAccumSec: Float = MIN_STEADY_HOLD_SEC
 
     val isAvailable: Boolean
         get() = gyroSensor != null
@@ -37,6 +38,7 @@ class GyroMotionTracker(
         if (isListening) return
         lastTimestampNs = 0L
         rollingSpeedRms = 0f
+        steadyAccumSec = MIN_STEADY_HOLD_SEC
         isListening = sensorManager.registerListener(this, sensor, SensorManager.SENSOR_DELAY_GAME)
     }
 
@@ -45,6 +47,7 @@ class GyroMotionTracker(
         sensorManager.unregisterListener(this)
         isListening = false
         lastTimestampNs = 0L
+        steadyAccumSec = MIN_STEADY_HOLD_SEC
     }
 
     override fun onSensorChanged(event: SensorEvent) {
@@ -64,14 +67,21 @@ class GyroMotionTracker(
         val wz = event.values[2]
         val speed = hypot(hypot(wx.toDouble(), wy.toDouble()), wz.toDouble()).toFloat()
         rollingSpeedRms += 0.18f * (speed - rollingSpeedRms)
-        val isSteady = rollingSpeedRms < STEADY_RAD_PER_SEC
+        if (rollingSpeedRms < STEADY_RAD_PER_SEC) {
+            steadyAccumSec = (steadyAccumSec + dtSec).coerceAtMost(2.0f)
+        } else {
+            steadyAccumSec = 0f
+        }
+        val isSteady = steadyAccumSec >= MIN_STEADY_HOLD_SEC
 
         val rot = OrientationMath.normalizeQuarterRotation(orientationProvider())
         val (yawUpright, pitchUpright) = mapAngularRatesToUpright(wx, wy, rot)
         val zoom = zoomFactorProvider().coerceAtLeast(1f)
 
-        val dx = (yawUpright * dtSec * zoom) / HORIZ_FOV_RAD
-        val dy = (pitchUpright * dtSec * zoom) / VERT_FOV_RAD
+        val cleanYaw = if (isSteady || kotlin.math.abs(yawUpright) < GYRO_NOISE_DEADZONE_RAD) 0f else yawUpright
+        val cleanPitch = if (isSteady || kotlin.math.abs(pitchUpright) < GYRO_NOISE_DEADZONE_RAD) 0f else pitchUpright
+        val dx = (cleanYaw * dtSec * zoom) / HORIZ_FOV_RAD
+        val dy = (cleanPitch * dtSec * zoom) / VERT_FOV_RAD
         onGyroDelta(dx, dy, dtSec, isSteady, SystemClock.elapsedRealtime())
     }
 
@@ -81,7 +91,9 @@ class GyroMotionTracker(
         internal const val HORIZ_FOV_RAD = 1.2f
         internal const val VERT_FOV_RAD = 1.6f
         internal const val MAX_DT_SEC = 0.2f
-        internal const val STEADY_RAD_PER_SEC = 0.08f
+        internal const val STEADY_RAD_PER_SEC = 0.065f
+        internal const val MIN_STEADY_HOLD_SEC = 0.22f
+        internal const val GYRO_NOISE_DEADZONE_RAD = 0.028f
 
         internal fun mapAngularRatesToUpright(wx: Float, wy: Float, rot: Int): Pair<Float, Float> {
             return when (OrientationMath.normalizeQuarterRotation(rot)) {

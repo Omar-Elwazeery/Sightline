@@ -2,21 +2,22 @@ package com.sightline.app.camera
 
 import android.content.Context
 import android.graphics.Bitmap
-import android.graphics.ImageFormat
-import android.graphics.Matrix
+import android.hardware.camera2.CameraCaptureSession
 import android.hardware.camera2.CameraCharacteristics
 import android.hardware.camera2.CameraManager
 import android.hardware.camera2.CaptureRequest
-import android.hardware.camera2.DngCreator
+import android.hardware.camera2.CaptureResult
+import android.hardware.camera2.TotalCaptureResult
 import android.net.Uri
 import android.os.Build
-import android.os.Environment
-import android.provider.MediaStore
+import android.os.SystemClock
 import android.util.Log
-import android.util.Range
+import android.util.Rational
 import androidx.annotation.OptIn
+import androidx.camera.camera2.interop.Camera2CameraControl
 import androidx.camera.camera2.interop.Camera2CameraInfo
 import androidx.camera.camera2.interop.Camera2Interop
+import androidx.camera.camera2.interop.CaptureRequestOptions
 import androidx.camera.camera2.interop.ExperimentalCamera2Interop
 import androidx.camera.core.Camera
 import androidx.camera.core.CameraSelector
@@ -33,44 +34,102 @@ import androidx.camera.extensions.ExtensionMode
 import androidx.camera.extensions.ExtensionsManager
 import androidx.camera.lifecycle.ProcessCameraProvider
 import androidx.core.content.ContextCompat
+import androidx.exifinterface.media.ExifInterface
 import androidx.lifecycle.LifecycleOwner
+import com.sightline.app.ai.PoseSuggestion
 import com.sightline.app.ai.SceneAnalyzer
-import com.sightline.app.domain.CoachMode
 import com.sightline.app.domain.CoachingInstruction
-import com.sightline.app.domain.ManualFrameTarget
+import com.sightline.app.domain.HuntRecommendation
 import com.sightline.app.domain.NormPoint
 import com.sightline.app.domain.OverlayState
 import com.sightline.app.domain.PoseMatchResult
+import com.sightline.app.lab.ExifPreserver
 import java.io.File
 import java.io.FileOutputStream
 import java.util.concurrent.Executors
 import java.util.concurrent.atomic.AtomicBoolean
+import kotlin.math.abs
 import kotlin.math.max
+import kotlin.math.roundToInt
+
+enum class CaptureAspect(
+    val label: String,
+    val viewAspect: Float,
+    val rational: Rational
+) {
+    RATIO_3_4("3:4", 3f / 4f, Rational(3, 4)),
+    RATIO_1_1("1:1", 1f, Rational(1, 1)),
+    RATIO_9_16("9:16", 9f / 16f, Rational(9, 16)),
+    RATIO_XPAN("65:24", 65f / 24f, Rational(65, 24));
+
+    fun next(): CaptureAspect = entries[(ordinal + 1) % entries.size]
+}
+
+data class LiveCameraTelemetry(
+    val shutterNs: Long = 0L,
+    val iso: Int = 0,
+    val aperture: Float = 0f,
+    val focalMm: Float = 0f,
+    val suggestFlash: Boolean = false
+) {
+    fun formatShutter(): String {
+        if (shutterNs <= 0L) return "AUTO"
+        val sec = shutterNs / 1_000_000_000.0
+        return if (sec >= 0.45) {
+            if (sec >= 1.0 && abs(sec - sec.roundToInt()) < 0.08) "${sec.roundToInt()}s"
+            else "${"%.1f".format(sec)}s"
+        } else {
+            val denom = (1.0 / sec).roundToInt().coerceAtLeast(2)
+            "1/$denom"
+        }
+    }
+
+    fun formatExposureLine(focal35mm: Int): String {
+        val parts = buildList {
+            if (shutterNs > 0L) add(formatShutter())
+            if (iso > 0) add("ISO $iso")
+            if (aperture > 0.1f) add("f/${"%.1f".format(aperture)}")
+            if (focal35mm > 0) add("${focal35mm}mm")
+        }
+        return parts.joinToString(" · ")
+    }
+}
 
 data class ProCameraCapabilities(
     val zoomStops: List<ZoomStop> = listOf(ZoomStop(1f, "1×", true)),
     val minZoom: Float = 1f,
     val maxZoom: Float = 4f,
+    val baseFocal35mm: Int = 24,
+    val activeFocal35mm: Int = baseFocal35mm,
+    val hasOpticalTele: Boolean = false,
+    val activeStandaloneCameraId: String? = null,
     val evRange: IntRange = 0..0,
     val evStep: Float = 0.25f,
-    val supportsRaw: Boolean = false,
+    val supportsManualSensor: Boolean = false,
+    val isoRange: IntRange = 100..3200,
+    val exposureTimeNsRange: LongRange = 125_000L..500_000_000L,
+    val supportsUltraHdr: Boolean = false,
     val supportsHdrExtension: Boolean = false,
     val supportsNightExtension: Boolean = false
 )
 
 /**
- * CameraX + Camera2Interop controller supporting multi-lens optical zoom stops, CameraX
- * HDR/Night Extensions, manual EV/flash, tap-to-focus, optional RAW/DNG capture, and
- * unified Phase 1 offline SceneAnalyzer coaching.
+ * CameraX 1.4.2 + Camera2Interop controller supporting multi-lens optical zoom stops,
+ * manual Shutter Speed & ISO via Camera2CameraControl, live capture telemetry,
+ * Ultra HDR / HDR Extensions, WYSIWYG aspect ratios (including 65:24 XPan), tap-to-focus,
+ * and unified offline SceneAnalyzer coaching.
  */
 class ProCameraController(
     private val context: Context,
     private val lifecycleOwner: LifecycleOwner,
     private val surfaceProvider: Preview.SurfaceProvider,
     private val onCapabilities: (ProCameraCapabilities) -> Unit,
-    private val onAnalysis: (CoachingInstruction, PoseMatchResult?, Float, Float) -> Unit
+    private val onAnalysis: (CoachingInstruction, PoseMatchResult?, List<PoseSuggestion>, Float, Float) -> Unit,
+    private val onTelemetry: (LiveCameraTelemetry) -> Unit = {},
+    private val onHuntCandidates: (List<HuntRecommendation>) -> Unit = {}
 ) {
     private val analysisExecutor = Executors.newSingleThreadExecutor()
+    private val ioExecutor = Executors.newSingleThreadExecutor()
     private val mainExecutor = ContextCompat.getMainExecutor(context)
     private val analyzer = SceneAnalyzer()
     private val analyzerStarted = AtomicBoolean(false)
@@ -81,12 +140,36 @@ class ProCameraController(
     private var imageCapture: ImageCapture? = null
 
     private var lensFacing: Int = CameraSelector.LENS_FACING_BACK
+    private var activeStandaloneCameraId: String? = null
+    private var pendingPostBindZoom: Float? = null
+    private var cachedUniversalStops: List<ZoomStop>? = null
+    private var cachedBaseFocal35: Int = 24
     private var flashMode: Int = ImageCapture.FLASH_MODE_OFF
     private var useHdrExtension: Boolean = true
+    private var captureAspect: CaptureAspect = CaptureAspect.RATIO_3_4
+    private var currentCapabilities: ProCameraCapabilities = ProCameraCapabilities()
+
+    private var manualShutterNs: Long? = null
+    private var manualIso: Int? = null
+    @Volatile
+    private var lastTelemetryShutterNs: Long = 16_666_666L
+    @Volatile
+    private var lastTelemetryIso: Int = 200
+    @Volatile
+    private var lastTelemetryAtMs: Long = 0L
+
     private var latestOverlayState: OverlayState = OverlayState(aiSuggestEnabled = true)
+    @Volatile
     private var pendingPinPoint: NormPoint? = null
-    private var cachedRawPixels: IntArray = IntArray(0)
-    private var cachedLuma: ByteArray = ByteArray(0)
+    @Volatile
+    private var pendingRepinPoint: NormPoint? = null
+    @Volatile
+    private var pendingSelectHuntCandidate: HuntRecommendation? = null
+    private var lastAnalysisAtMs: Long = 0L
+    private var cachedRowBytes: ByteArray = ByteArray(0)
+    private var cachedUprightPixels: IntArray = IntArray(0)
+    private var cachedUprightLuma: ByteArray = ByteArray(0)
+    private var cachedUprightBitmap: Bitmap? = null
 
     fun start() {
         if (analyzerStarted.compareAndSet(false, true)) {
@@ -112,18 +195,51 @@ class ProCameraController(
         pendingPinPoint = point
     }
 
+    fun repinDirectedAt(point: NormPoint) {
+        pendingRepinPoint = point
+    }
+
+    fun selectHuntCandidate(rec: HuntRecommendation) {
+        pendingSelectHuntCandidate = rec
+    }
+
+    fun selectLensStop(stop: ZoomStop) {
+        if (lensFacing != CameraSelector.LENS_FACING_BACK) {
+            setZoomRatio(stop.ratio)
+            return
+        }
+        val targetStandalone = stop.standaloneCameraId
+        if (targetStandalone != activeStandaloneCameraId) {
+            activeStandaloneCameraId = targetStandalone
+            pendingPostBindZoom = if (targetStandalone != null) 1.0f else stop.ratio
+            bindUseCases()
+        } else {
+            setZoomRatio(if (targetStandalone != null) 1.0f else stop.ratio)
+        }
+    }
+
     fun toggleLensFacing() {
         lensFacing = if (lensFacing == CameraSelector.LENS_FACING_BACK) {
             CameraSelector.LENS_FACING_FRONT
         } else {
             CameraSelector.LENS_FACING_BACK
         }
+        activeStandaloneCameraId = null
+        pendingPostBindZoom = null
+        manualShutterNs = null
+        manualIso = null
+        useHdrExtension = true
         bindUseCases()
     }
 
     fun setFlashMode(mode: Int) {
         flashMode = mode
         imageCapture?.flashMode = mode
+    }
+
+    fun setCaptureAspect(aspect: CaptureAspect) {
+        captureAspect = aspect
+        runCatching { imageCapture?.setCropAspectRatio(aspect.rational) }
     }
 
     fun setZoomRatio(ratio: Float) {
@@ -135,7 +251,56 @@ class ProCameraController(
     }
 
     fun setExposureCompensation(index: Int) {
+        if (manualShutterNs != null || manualIso != null) {
+            setManualExposure(null, null)
+        }
         camera?.cameraControl?.setExposureCompensationIndex(index)
+    }
+
+    @OptIn(ExperimentalCamera2Interop::class)
+    fun setManualExposure(shutterNs: Long?, iso: Int?) {
+        manualShutterNs = shutterNs
+        manualIso = iso
+        val wantsManual = shutterNs != null || iso != null
+        if (wantsManual && useHdrExtension) {
+            // Vendor HDR extensions override manual AE on many HALs; unbind HDR once cleanly.
+            useHdrExtension = false
+            bindUseCases()
+            return
+        }
+        applyManualCaptureOptions()
+    }
+
+    @OptIn(ExperimentalCamera2Interop::class)
+    private fun applyManualCaptureOptions() {
+        val cam = camera ?: return
+        val c2Control = runCatching { Camera2CameraControl.from(cam.cameraControl) }.getOrNull() ?: return
+        val reqShutter = manualShutterNs
+        val reqIso = manualIso
+        if (reqShutter == null && reqIso == null) {
+            runCatching { c2Control.clearCaptureRequestOptions() }
+            return
+        }
+        if (!currentCapabilities.supportsManualSensor) return
+
+        val clampedShutter = (reqShutter ?: lastTelemetryShutterNs).coerceIn(
+            currentCapabilities.exposureTimeNsRange.first,
+            currentCapabilities.exposureTimeNsRange.last
+        )
+        val clampedIso = (reqIso ?: lastTelemetryIso).coerceIn(
+            currentCapabilities.isoRange.first,
+            currentCapabilities.isoRange.last
+        )
+        runCatching {
+            val opts = CaptureRequestOptions.Builder()
+                .setCaptureRequestOption(CaptureRequest.CONTROL_AE_MODE, CaptureRequest.CONTROL_AE_MODE_OFF)
+                .setCaptureRequestOption(CaptureRequest.SENSOR_EXPOSURE_TIME, clampedShutter)
+                .setCaptureRequestOption(CaptureRequest.SENSOR_SENSITIVITY, clampedIso)
+                .build()
+            c2Control.setCaptureRequestOptions(opts)
+        }.onFailure { err ->
+            Log.w(TAG, "Manual AE capture options rejected by HAL", err)
+        }
     }
 
     fun focusAt(normX: Float, normY: Float) {
@@ -155,6 +320,8 @@ class ProCameraController(
             onCaptured(null)
             return
         }
+        val aspectAtShot = captureAspect
+        runCatching { cap.setCropAspectRatio(aspectAtShot.rational) }
         val outFile = File(saveDir, "pro_cap_${System.currentTimeMillis()}.jpg")
         val outputOpts = ImageCapture.OutputFileOptions.Builder(outFile).build()
         cap.takePicture(
@@ -162,7 +329,18 @@ class ProCameraController(
             mainExecutor,
             object : ImageCapture.OnImageSavedCallback {
                 override fun onImageSaved(outputFileResults: ImageCapture.OutputFileResults) {
-                    onCaptured(outputFileResults.savedUri ?: Uri.fromFile(outFile))
+                    val uri = outputFileResults.savedUri ?: Uri.fromFile(outFile)
+                    if (aspectAtShot == CaptureAspect.RATIO_3_4) {
+                        onCaptured(uri)
+                        return
+                    }
+                    // Guarantee exact WYSIWYG crop on devices where CameraX HAL ignores non-standard Rational (e.g., 65:24 XPan)
+                    ioExecutor.execute {
+                        runCatching {
+                            ensureAspectCrop(outFile, aspectAtShot.viewAspect)
+                        }
+                        mainExecutor.execute { onCaptured(Uri.fromFile(outFile)) }
+                    }
                 }
 
                 override fun onError(exception: ImageCaptureException) {
@@ -173,16 +351,69 @@ class ProCameraController(
         )
     }
 
+    private fun ensureAspectCrop(file: File, targetAspect: Float) {
+        if (!file.exists()) return
+        val uri = Uri.fromFile(file)
+        val summary = ExifPreserver.readSummary(context, uri)
+        val upright = ExifPreserver.decodeUprightBitmap(context, uri, maxEdge = 4096) ?: return
+        val curAspect = upright.width.toFloat() / max(1, upright.height).toFloat()
+        if (abs(curAspect - targetAspect) / max(0.01f, targetAspect) <= 0.05f) {
+            upright.recycle()
+            return
+        }
+        val cropW: Int
+        val cropH: Int
+        if (curAspect > targetAspect) {
+            cropH = upright.height
+            cropW = (cropH * targetAspect).roundToInt().coerceIn(1, upright.width)
+        } else {
+            cropW = upright.width
+            cropH = (cropW / targetAspect).roundToInt().coerceIn(1, upright.height)
+        }
+        val left = ((upright.width - cropW) / 2).coerceAtLeast(0)
+        val top = ((upright.height - cropH) / 2).coerceAtLeast(0)
+        val cropped = Bitmap.createBitmap(upright, left, top, cropW, cropH)
+        upright.recycle()
+        FileOutputStream(file).use { out ->
+            cropped.compress(Bitmap.CompressFormat.JPEG, 96, out)
+        }
+        cropped.recycle()
+        runCatching {
+            val exif = ExifInterface(file.absolutePath)
+            exif.setAttribute(ExifInterface.TAG_ORIENTATION, ExifInterface.ORIENTATION_NORMAL.toString())
+            summary.make?.let { exif.setAttribute(ExifInterface.TAG_MAKE, it) }
+            summary.model?.let { exif.setAttribute(ExifInterface.TAG_MODEL, it) }
+            summary.dateTime?.let { exif.setAttribute(ExifInterface.TAG_DATETIME_ORIGINAL, it) }
+            summary.iso?.let { exif.setAttribute(ExifInterface.TAG_PHOTOGRAPHIC_SENSITIVITY, it) }
+            exif.saveAttributes()
+        }
+    }
+
     @OptIn(ExperimentalCamera2Interop::class)
     private fun bindUseCases() {
         val provider = cameraProvider ?: return
-        val baseSelector = CameraSelector.Builder().requireLensFacing(lensFacing).build()
+        val targetStandaloneId = if (lensFacing == CameraSelector.LENS_FACING_BACK) activeStandaloneCameraId else null
+        val baseSelector = if (targetStandaloneId != null) {
+            CameraSelector.Builder()
+                .requireLensFacing(CameraSelector.LENS_FACING_BACK)
+                .addCameraFilter { infos ->
+                    val matched = infos.filter { info ->
+                        runCatching { Camera2CameraInfo.from(info).cameraId == targetStandaloneId }.getOrDefault(false)
+                    }
+                    matched.ifEmpty { infos.take(1) }
+                }
+                .build()
+        } else {
+            CameraSelector.Builder().requireLensFacing(lensFacing).build()
+        }
         val extMgr = extensionsManager
-        val hdrAvailable = extMgr?.isExtensionAvailable(baseSelector, ExtensionMode.HDR) == true
-        val nightAvailable = extMgr?.isExtensionAvailable(baseSelector, ExtensionMode.NIGHT) == true
+        val hdrAvailable = targetStandaloneId == null && extMgr?.isExtensionAvailable(baseSelector, ExtensionMode.HDR) == true
+        val nightAvailable = targetStandaloneId == null && extMgr?.isExtensionAvailable(baseSelector, ExtensionMode.NIGHT) == true
 
-        val finalSelector = if (useHdrExtension && hdrAvailable) {
-            extMgr!!.getExtensionEnabledCameraSelector(baseSelector, ExtensionMode.HDR)
+        val wantsManual = manualShutterNs != null || manualIso != null
+        val useHdrNow = useHdrExtension && hdrAvailable && !wantsManual
+        val finalSelector = if (useHdrNow && extMgr != null) {
+            extMgr.getExtensionEnabledCameraSelector(baseSelector, ExtensionMode.HDR)
         } else {
             baseSelector
         }
@@ -191,18 +422,59 @@ class ProCameraController(
             .setAspectRatioStrategy(AspectRatioStrategy.RATIO_4_3_FALLBACK_AUTO_STRATEGY)
             .build()
 
-        val preview = Preview.Builder()
+        val previewBuilder = Preview.Builder()
             .setResolutionSelector(ratio43)
-            .build()
-            .also {
-                it.surfaceProvider = surfaceProvider
-            }
 
-        val capture = ImageCapture.Builder()
+        val captureCallback = object : CameraCaptureSession.CaptureCallback() {
+            override fun onCaptureCompleted(
+                session: CameraCaptureSession,
+                request: CaptureRequest,
+                result: TotalCaptureResult
+            ) {
+                val now = SystemClock.elapsedRealtime()
+                if (now - lastTelemetryAtMs < TELEMETRY_INTERVAL_MS) return
+                lastTelemetryAtMs = now
+                val expNs = result.get(CaptureResult.SENSOR_EXPOSURE_TIME) ?: 0L
+                val iso = result.get(CaptureResult.SENSOR_SENSITIVITY) ?: 0
+                val aperture = result.get(CaptureResult.LENS_APERTURE) ?: 0f
+                val focal = result.get(CaptureResult.LENS_FOCAL_LENGTH) ?: 0f
+                if (expNs > 0L) lastTelemetryShutterNs = expNs
+                if (iso > 0) lastTelemetryIso = iso
+                val suggestFlash = iso >= 1100 && expNs >= 28_000_000L && lensFacing == CameraSelector.LENS_FACING_BACK
+                val telemetry = LiveCameraTelemetry(
+                    shutterNs = expNs,
+                    iso = iso,
+                    aperture = aperture,
+                    focalMm = focal,
+                    suggestFlash = suggestFlash
+                )
+                mainExecutor.execute { onTelemetry(telemetry) }
+            }
+        }
+        runCatching {
+            Camera2Interop.Extender(previewBuilder).setSessionCaptureCallback(captureCallback)
+        }
+
+        val preview = previewBuilder.build().also {
+            it.surfaceProvider = surfaceProvider
+        }
+
+        val ultraHdrCapable = !useHdrNow && runCatching {
+            val camInfo = provider.getCameraInfo(finalSelector)
+            ImageCapture.getImageCaptureCapabilities(camInfo).supportedOutputFormats
+                .contains(ImageCapture.OUTPUT_FORMAT_JPEG_ULTRA_HDR)
+        }.getOrDefault(false)
+
+        val captureBuilder = ImageCapture.Builder()
             .setResolutionSelector(ratio43)
             .setCaptureMode(ImageCapture.CAPTURE_MODE_MAXIMIZE_QUALITY)
             .setFlashMode(flashMode)
-            .build()
+        if (ultraHdrCapable) {
+            runCatching { captureBuilder.setOutputFormat(ImageCapture.OUTPUT_FORMAT_JPEG_ULTRA_HDR) }
+        }
+        val capture = captureBuilder.build().also {
+            runCatching { it.setCropAspectRatio(captureAspect.rational) }
+        }
         imageCapture = capture
 
         val analysis = ImageAnalysis.Builder()
@@ -220,19 +492,39 @@ class ProCameraController(
         val boundCamera = runCatching {
             provider.bindToLifecycle(lifecycleOwner, finalSelector, preview, capture, analysis)
         }.getOrElse {
-            provider.bindToLifecycle(lifecycleOwner, baseSelector, preview, capture, analysis)
+            val fallbackCap = ImageCapture.Builder()
+                .setResolutionSelector(ratio43)
+                .setCaptureMode(ImageCapture.CAPTURE_MODE_MAXIMIZE_QUALITY)
+                .setFlashMode(flashMode)
+                .build()
+            imageCapture = fallbackCap
+            provider.bindToLifecycle(lifecycleOwner, baseSelector, preview, fallbackCap, analysis)
         }
         camera = boundCamera
 
-        val caps = inspectCapabilities(boundCamera, hdrAvailable, nightAvailable)
+        val postZoom = pendingPostBindZoom
+        pendingPostBindZoom = null
+        if (postZoom != null) {
+            val zs = boundCamera.cameraInfo.zoomState.value
+            val minZ = zs?.minZoomRatio ?: 1f
+            val maxZ = zs?.maxZoomRatio ?: 4f
+            boundCamera.cameraControl.setZoomRatio(postZoom.coerceIn(minZ, maxZ))
+        }
+
+        val caps = inspectCapabilities(boundCamera, useHdrNow, nightAvailable, ultraHdrCapable)
+        currentCapabilities = caps
         onCapabilities(caps)
+        if (wantsManual) {
+            applyManualCaptureOptions()
+        }
     }
 
     @OptIn(ExperimentalCamera2Interop::class)
     private fun inspectCapabilities(
         cam: Camera,
-        hdrAvailable: Boolean,
-        nightAvailable: Boolean
+        hdrActive: Boolean,
+        nightAvailable: Boolean,
+        ultraHdrCapable: Boolean
     ): ProCameraCapabilities {
         val zState = cam.cameraInfo.zoomState.value
         val minZ = zState?.minZoomRatio ?: 1f
@@ -243,17 +535,37 @@ class ProCameraController(
         val evStep = expState.exposureCompensationStep.toFloat()
 
         var physicalFocals = emptyList<Float>()
-        var supportsRaw = false
+        var supportsManual = false
+        var isoRange = 100..3200
+        var expNsRange = 125_000L..500_000_000L
+        var activeFocal35 = 24
+        var boundCameraId = ""
+        val backDescriptors = mutableListOf<BackCameraDescriptor>()
+
         runCatching {
             val c2Info = Camera2CameraInfo.from(cam.cameraInfo)
+            boundCameraId = c2Info.cameraId
             val focals = c2Info.getCameraCharacteristic(CameraCharacteristics.LENS_INFO_AVAILABLE_FOCAL_LENGTHS)
             if (focals != null) physicalFocals = focals.toList()
             val camMgr = context.getSystemService(Context.CAMERA_SERVICE) as CameraManager
-            val chars = camMgr.getCameraCharacteristics(c2Info.cameraId)
+            val chars = camMgr.getCameraCharacteristics(boundCameraId)
             val capArr = chars.get(CameraCharacteristics.REQUEST_AVAILABLE_CAPABILITIES)
-            supportsRaw = capArr?.contains(CameraCharacteristics.REQUEST_AVAILABLE_CAPABILITIES_RAW) == true
+            supportsManual = capArr?.contains(CameraCharacteristics.REQUEST_AVAILABLE_CAPABILITIES_MANUAL_SENSOR) == true
 
-            // Inspect physical camera focal lengths if logical multi-camera
+            chars.get(CameraCharacteristics.SENSOR_INFO_SENSITIVITY_RANGE)?.let { r ->
+                isoRange = r.lower.coerceAtLeast(25)..r.upper.coerceAtLeast(r.lower)
+            }
+            chars.get(CameraCharacteristics.SENSOR_INFO_EXPOSURE_TIME_RANGE)?.let { r ->
+                val lo = r.lower.coerceAtLeast(100_000L)
+                val hi = r.upper.coerceAtMost(4_000_000_000L).coerceAtLeast(lo)
+                expNsRange = lo..hi
+            }
+            val sensorSize = chars.get(CameraCharacteristics.SENSOR_INFO_PHYSICAL_SIZE)
+            val primaryFocal = physicalFocals.firstOrNull()
+            if (sensorSize != null && sensorSize.width > 0.5f && primaryFocal != null && primaryFocal > 0.5f) {
+                activeFocal35 = (primaryFocal * 36f / sensorSize.width).roundToInt().coerceIn(12, 240)
+            }
+
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
                 val physIds = chars.physicalCameraIds
                 if (physIds.isNotEmpty()) {
@@ -266,101 +578,159 @@ class ProCameraController(
                     if (allFocals.isNotEmpty()) physicalFocals = allFocals
                 }
             }
+
+            if (lensFacing == CameraSelector.LENS_FACING_BACK && activeStandaloneCameraId == null) {
+                val exposedCameraXIds = cameraProvider?.availableCameraInfos
+                    ?.mapNotNull { info -> runCatching { Camera2CameraInfo.from(info).cameraId }.getOrNull() }
+                    ?.toSet()
+                    ?: setOf(boundCameraId)
+
+                for (cid in camMgr.cameraIdList) {
+                    if (cid !in exposedCameraXIds) continue
+                    val c = runCatching { camMgr.getCameraCharacteristics(cid) }.getOrNull() ?: continue
+                    val facing = c.get(CameraCharacteristics.LENS_FACING) ?: continue
+                    if (facing != CameraCharacteristics.LENS_FACING_BACK) continue
+                    val cCaps = c.get(CameraCharacteristics.REQUEST_AVAILABLE_CAPABILITIES)
+                    val backwardCompat = cCaps?.contains(CameraCharacteristics.REQUEST_AVAILABLE_CAPABILITIES_BACKWARD_COMPATIBLE) == true
+                    val pxSize = c.get(CameraCharacteristics.SENSOR_INFO_PIXEL_ARRAY_SIZE) ?: continue
+                    val sSize = c.get(CameraCharacteristics.SENSOR_INFO_PHYSICAL_SIZE) ?: continue
+                    val cFocal = c.get(CameraCharacteristics.LENS_INFO_AVAILABLE_FOCAL_LENGTHS)?.firstOrNull() ?: continue
+                    if (sSize.width <= 0.5f || cFocal <= 0.5f) continue
+                    val f35 = cFocal * 36f / sSize.width
+                    backDescriptors.add(
+                        BackCameraDescriptor(
+                            cameraId = cid,
+                            focal35mm = f35,
+                            pixelWidth = pxSize.width,
+                            pixelHeight = pxSize.height,
+                            isDefaultLogical = (cid == boundCameraId),
+                            isBackwardCompatible = backwardCompat
+                        )
+                    )
+                }
+                Log.i(TAG, "CameraX exposed back cameras: ${backDescriptors.joinToString { "${it.cameraId}(${it.focal35mm.roundToInt()}mm,${it.pixelWidth}x${it.pixelHeight})" }}")
+            }
         }
 
-        val stops = OpticalZoomStops.computeStops(physicalFocals, minZ, maxZ)
+        val stops: List<ZoomStop>
+        val baseFocal35: Int
+        if (lensFacing == CameraSelector.LENS_FACING_BACK) {
+            if (activeStandaloneCameraId == null) {
+                stops = OpticalZoomStops.computeUniversalStops(
+                    defaultPhysicalFocalsMm = physicalFocals,
+                    defaultMinZoom = minZ,
+                    defaultMaxZoom = maxZ,
+                    defaultMainFocal35mm = activeFocal35.toFloat(),
+                    allBackCameras = backDescriptors
+                )
+                cachedUniversalStops = stops
+                cachedBaseFocal35 = activeFocal35
+                baseFocal35 = activeFocal35
+            } else {
+                stops = cachedUniversalStops ?: OpticalZoomStops.computeStops(physicalFocals, minZ, maxZ)
+                baseFocal35 = cachedBaseFocal35
+            }
+        } else {
+            stops = OpticalZoomStops.computeStops(physicalFocals, minZ, maxZ)
+            baseFocal35 = activeFocal35
+        }
+
         return ProCameraCapabilities(
             zoomStops = stops,
             minZoom = minZ,
             maxZoom = maxZ,
+            baseFocal35mm = baseFocal35,
+            activeFocal35mm = activeFocal35,
+            hasOpticalTele = lensFacing == CameraSelector.LENS_FACING_BACK && OpticalZoomStops.hasOpticalTele(stops),
+            activeStandaloneCameraId = if (lensFacing == CameraSelector.LENS_FACING_BACK) activeStandaloneCameraId else null,
             evRange = evRange,
             evStep = evStep,
-            supportsRaw = supportsRaw,
-            supportsHdrExtension = hdrAvailable,
+            supportsManualSensor = supportsManual,
+            isoRange = isoRange,
+            exposureTimeNsRange = expNsRange,
+            supportsUltraHdr = ultraHdrCapable,
+            supportsHdrExtension = hdrActive,
             supportsNightExtension = nightAvailable
         )
     }
 
     private fun processAnalysisFrame(proxy: ImageProxy) {
         try {
+            val now = SystemClock.elapsedRealtime()
+            if (now - lastAnalysisAtMs < MIN_ANALYSIS_INTERVAL_MS) return
+            lastAnalysisAtMs = now
+
             val w = proxy.width
             val h = proxy.height
+            if (w <= 0 || h <= 0) return
             val plane = proxy.planes.firstOrNull() ?: return
             val buf = plane.buffer
             val rowStride = plane.rowStride
             val pixelStride = max(4, plane.pixelStride)
-            val total = w * h
-            if (cachedRawPixels.size != total) {
-                cachedRawPixels = IntArray(total)
-                cachedLuma = ByteArray(total)
+            val rot = ((proxy.imageInfo.rotationDegrees % 360) + 360) % 360
+            val mirrorHoriz = lensFacing == CameraSelector.LENS_FACING_FRONT
+            val aW = if (rot == 90 || rot == 270) h else w
+            val aH = if (rot == 90 || rot == 270) w else h
+            val total = aW * aH
+
+            if (cachedUprightPixels.size != total) {
+                cachedUprightPixels = IntArray(total)
+                cachedUprightLuma = ByteArray(total)
             }
-            val rowBytes = ByteArray(rowStride)
+            if (cachedRowBytes.size < rowStride) {
+                cachedRowBytes = ByteArray(rowStride)
+            }
+            var uprightBmp = cachedUprightBitmap
+            if (uprightBmp == null || uprightBmp.width != aW || uprightBmp.height != aH) {
+                uprightBmp?.recycle()
+                uprightBmp = Bitmap.createBitmap(aW, aH, Bitmap.Config.ARGB_8888)
+                cachedUprightBitmap = uprightBmp
+            }
+
+            val limit = buf.limit()
             for (y in 0 until h) {
                 val rowStart = y * rowStride
-                if (rowStart >= buf.limit()) break
-                val toRead = minOf(rowStride, buf.limit() - rowStart)
+                if (rowStart >= limit) break
+                val toRead = minOf(rowStride, limit - rowStart)
                 buf.position(rowStart)
-                buf.get(rowBytes, 0, toRead)
-                val outRow = y * w
+                buf.get(cachedRowBytes, 0, toRead)
                 for (x in 0 until w) {
                     val idx = x * pixelStride
                     if (idx + 3 >= toRead) break
-                    val r = rowBytes[idx].toInt() and 0xFF
-                    val g = rowBytes[idx + 1].toInt() and 0xFF
-                    val b = rowBytes[idx + 2].toInt() and 0xFF
-                    val a = rowBytes[idx + 3].toInt() and 0xFF
-                    cachedRawPixels[outRow + x] = (a shl 24) or (r shl 16) or (g shl 8) or b
-                    cachedLuma[outRow + x] = ((77 * r + 150 * g + 29 * b) ushr 8).toByte()
+                    val r = cachedRowBytes[idx].toInt() and 0xFF
+                    val g = cachedRowBytes[idx + 1].toInt() and 0xFF
+                    val b = cachedRowBytes[idx + 2].toInt() and 0xFF
+                    val a = cachedRowBytes[idx + 3].toInt() and 0xFF
+                    val dstIdx = mapToUprightIndex(x, y, w, h, rot, mirrorHoriz)
+                    cachedUprightPixels[dstIdx] = (a shl 24) or (r shl 16) or (g shl 8) or b
+                    cachedUprightLuma[dstIdx] = ((77 * r + 150 * g + 29 * b) ushr 8).toByte()
                 }
             }
-            val rawBmp = Bitmap.createBitmap(cachedRawPixels, w, h, Bitmap.Config.ARGB_8888)
-            val rot = proxy.imageInfo.rotationDegrees
-            val uprightBmp: Bitmap
-            val aW: Int
-            val aH: Int
-            val aPixels: IntArray
-            val aLuma: ByteArray
-            if (rot != 0 || lensFacing == CameraSelector.LENS_FACING_FRONT) {
-                val mat = Matrix().apply {
-                    if (rot != 0) postRotate(rot.toFloat())
-                    if (lensFacing == CameraSelector.LENS_FACING_FRONT) postScale(-1f, 1f)
-                }
-                uprightBmp = Bitmap.createBitmap(rawBmp, 0, 0, w, h, mat, false)
-                rawBmp.recycle()
-                aW = uprightBmp.width
-                aH = uprightBmp.height
-                aPixels = IntArray(aW * aH)
-                uprightBmp.getPixels(aPixels, 0, aW, 0, 0, aW, aH)
-                aLuma = ByteArray(aW * aH) { idx ->
-                    val px = aPixels[idx]
-                    val r = (px shr 16) and 0xFF
-                    val g = (px shr 8) and 0xFF
-                    val b = px and 0xFF
-                    ((77 * r + 150 * g + 29 * b) ushr 8).toByte()
-                }
-            } else {
-                uprightBmp = rawBmp
-                aW = w
-                aH = h
-                aPixels = cachedRawPixels
-                aLuma = cachedLuma
-            }
+            uprightBmp.setPixels(cachedUprightPixels, 0, aW, 0, 0, aW, aH)
 
             val pin = pendingPinPoint
             pendingPinPoint = null
+            val repin = pendingRepinPoint
+            pendingRepinPoint = null
+            val selectedHunt = pendingSelectHuntCandidate
+            pendingSelectHuntCandidate = null
             val out = analyzer.analyze(
-                fullLuma = aLuma,
+                fullLuma = cachedUprightLuma,
                 fullW = aW,
                 fullH = aH,
                 cropBitmap = uprightBmp,
-                cropLuma = aLuma,
-                cropPixels = aPixels,
+                cropLuma = cachedUprightLuma,
+                cropPixels = cachedUprightPixels,
                 currentState = latestOverlayState.copy(aiSuggestEnabled = true),
-                pendingPinPoint = pin
+                pendingPinPoint = pin,
+                repinDirectedPoint = repin,
+                selectedHuntCandidate = selectedHunt
             )
-            uprightBmp.recycle()
             mainExecutor.execute {
-                onAnalysis(out.coaching, out.poseResult, out.vanishingX, out.vanishingY)
+                if (out.huntCandidates.isNotEmpty()) {
+                    onHuntCandidates(out.huntCandidates)
+                }
+                onAnalysis(out.coaching, out.poseResult, out.poseSuggestions, out.vanishingX, out.vanishingY)
             }
         } catch (t: Throwable) {
             Log.w(TAG, "Analysis frame skipped", t)
@@ -375,9 +745,32 @@ class ProCameraController(
             analyzer.close()
         }
         analysisExecutor.shutdownNow()
+        ioExecutor.shutdownNow()
+        cachedUprightBitmap?.recycle()
+        cachedUprightBitmap = null
     }
 
     companion object {
         private const val TAG = "SightlineProCam"
+        private const val MIN_ANALYSIS_INTERVAL_MS = 110L
+        private const val TELEMETRY_INTERVAL_MS = 160L
+
+        internal fun mapToUprightIndex(
+            x: Int,
+            y: Int,
+            w: Int,
+            h: Int,
+            rot: Int,
+            mirrorHoriz: Boolean
+        ): Int {
+            val (rx, ry, rw) = when ((rot % 360 + 360) % 360) {
+                90 -> Triple(h - 1 - y, x, h)
+                180 -> Triple(w - 1 - x, h - 1 - y, w)
+                270 -> Triple(y, w - 1 - x, h)
+                else -> Triple(x, y, w)
+            }
+            val fx = if (mirrorHoriz) rw - 1 - rx else rx
+            return ry * rw + fx
+        }
     }
 }

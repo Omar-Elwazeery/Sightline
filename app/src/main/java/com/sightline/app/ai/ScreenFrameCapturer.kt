@@ -283,8 +283,7 @@ class ScreenFrameCapturer(
                     vanishingX = result.vanishingX,
                     vanishingY = result.vanishingY,
                     autoDetectedBounds = result.detectedBounds,
-                    poseResult = result.poseResult,
-                    assignmentCompletedId = result.assignmentCompletedId
+                    poseResult = result.poseResult
                 )
             }
         } catch (t: Throwable) {

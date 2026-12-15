@@ -43,9 +43,10 @@ class OverlayPreferences(context: Context) {
             hapticLockEnabled = prefs.getBoolean(KEY_HAPTIC_LOCK, true),
             activePoseId = prefs.getString(KEY_ACTIVE_POSE_ID, null),
             poseOpacity = prefs.getFloat(KEY_POSE_OPACITY, 0.45f).coerceIn(0.2f, 0.85f),
-            completedAssignmentIds = prefs.getStringSet(KEY_COMPLETED_ASSIGNMENTS, emptySet())?.toSet() ?: emptySet(),
+            ghostMode = prefs.getBoolean(KEY_GHOST_MODE, true),
+            showXPanMatte = prefs.getBoolean(KEY_XPAN_MATTE, false),
             coaching = CoachingInstruction(
-                headline = "Tap Start Coach",
+                headline = "Optical · Level",
                 modeTag = coachMode.label
             )
         )
@@ -85,8 +86,12 @@ class OverlayPreferences(context: Context) {
         prefs.edit().putFloat(KEY_POSE_OPACITY, opacity.coerceIn(0.2f, 0.85f)).apply()
     }
 
-    fun saveCompletedAssignments(ids: Set<String>) {
-        prefs.edit().putStringSet(KEY_COMPLETED_ASSIGNMENTS, ids.toSet()).apply()
+    fun saveGhostMode(enabled: Boolean) {
+        prefs.edit().putBoolean(KEY_GHOST_MODE, enabled).apply()
+    }
+
+    fun saveShowXPanMatte(enabled: Boolean) {
+        prefs.edit().putBoolean(KEY_XPAN_MATTE, enabled).apply()
     }
 
     fun loadPillPosition(rot: Int): Pair<Float, Float>? {
@@ -121,6 +126,7 @@ class OverlayPreferences(context: Context) {
         private const val KEY_HAPTIC_LOCK = "haptic_lock_enabled"
         private const val KEY_ACTIVE_POSE_ID = "active_pose_id"
         private const val KEY_POSE_OPACITY = "pose_opacity"
-        private const val KEY_COMPLETED_ASSIGNMENTS = "completed_assignments"
+        private const val KEY_GHOST_MODE = "ghost_mode"
+        private const val KEY_XPAN_MATTE = "show_xpan_matte"
     }
 }

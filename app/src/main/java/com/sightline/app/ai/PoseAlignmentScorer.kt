@@ -6,6 +6,7 @@ import com.sightline.app.domain.PoseMatchResult
 import com.sightline.app.domain.PoseSegmentFeedback
 import com.sightline.app.domain.PoseSkeletonSpec
 import com.sightline.app.domain.PoseTemplate
+import com.sightline.app.domain.PoseTransform
 import kotlin.math.PI
 import kotlin.math.abs
 import kotlin.math.atan2
@@ -27,7 +28,8 @@ object PoseAlignmentScorer {
     fun score(
         detected: Map<PoseJoint, NormPoint>,
         template: PoseTemplate,
-        confidenceMap: Map<PoseJoint, Float> = emptyMap()
+        confidenceMap: Map<PoseJoint, Float> = emptyMap(),
+        transform: PoseTransform = PoseTransform()
     ): PoseMatchResult {
         if (detected.isEmpty()) {
             return PoseMatchResult(
@@ -39,13 +41,27 @@ object PoseAlignmentScorer {
             )
         }
 
+        val primaryMapped = template.joints.mapValues { (_, pt) -> transform.mapPoint(pt) }
+        val primaryResult = scoreJointMap(detected, template.id, primaryMapped, confidenceMap)
+        val partnerRaw = template.partnerJoints ?: return primaryResult
+        val partnerMapped = partnerRaw.mapValues { (_, pt) -> transform.mapPoint(pt) }
+        val partnerResult = scoreJointMap(detected, template.id, partnerMapped, confidenceMap)
+        return if (partnerResult.score > primaryResult.score) partnerResult else primaryResult
+    }
+
+    private fun scoreJointMap(
+        detected: Map<PoseJoint, NormPoint>,
+        poseId: String,
+        targetJoints: Map<PoseJoint, NormPoint>,
+        confidenceMap: Map<PoseJoint, Float>
+    ): PoseMatchResult {
         fun confident(j: PoseJoint): NormPoint? {
             val pt = detected[j] ?: return null
             val conf = confidenceMap[j] ?: 1f
             return if (conf >= MIN_JOINT_CONFIDENCE) pt else null
         }
 
-        val scaleCue = checkFramingScale(detected, template, ::confident)
+        val scaleCue = checkFramingScale(targetJoints, ::confident)
 
         val feedback = mutableListOf<PoseSegmentFeedback>()
         var weightedScoreSum = 0f
@@ -55,8 +71,8 @@ object PoseAlignmentScorer {
         var worstDeltaDeg = 0f
 
         for (seg in PoseSkeletonSpec.LIMB_SEGMENTS) {
-            val ta = template.joints[seg.a] ?: continue
-            val tb = template.joints[seg.b] ?: continue
+            val ta = targetJoints[seg.a] ?: continue
+            val tb = targetJoints[seg.b] ?: continue
             val da = confident(seg.a) ?: continue
             val db = confident(seg.b) ?: continue
 
@@ -91,7 +107,7 @@ object PoseAlignmentScorer {
 
         if (visibleCount < 2) {
             return PoseMatchResult(
-                poseId = template.id,
+                poseId = poseId,
                 score = 0,
                 segments = feedback,
                 headlineCue = "Step back · show torso",
@@ -110,7 +126,7 @@ object PoseAlignmentScorer {
         }
 
         return PoseMatchResult(
-            poseId = template.id,
+            poseId = poseId,
             score = rawScore,
             segments = feedback,
             headlineCue = headline,
@@ -119,12 +135,11 @@ object PoseAlignmentScorer {
     }
 
     private fun checkFramingScale(
-        detected: Map<PoseJoint, NormPoint>,
-        template: PoseTemplate,
+        targetJoints: Map<PoseJoint, NormPoint>,
         confident: (PoseJoint) -> NormPoint?
     ): String? {
-        val tSh = midpoint(template.joints[PoseJoint.LEFT_SHOULDER], template.joints[PoseJoint.RIGHT_SHOULDER])
-        val tHip = midpoint(template.joints[PoseJoint.LEFT_HIP], template.joints[PoseJoint.RIGHT_HIP])
+        val tSh = midpoint(targetJoints[PoseJoint.LEFT_SHOULDER], targetJoints[PoseJoint.RIGHT_SHOULDER])
+        val tHip = midpoint(targetJoints[PoseJoint.LEFT_HIP], targetJoints[PoseJoint.RIGHT_HIP])
         val dSh = midpoint(confident(PoseJoint.LEFT_SHOULDER), confident(PoseJoint.RIGHT_SHOULDER))
         val dHip = midpoint(confident(PoseJoint.LEFT_HIP), confident(PoseJoint.RIGHT_HIP))
         if (tSh == null || tHip == null || dSh == null || dHip == null) return null

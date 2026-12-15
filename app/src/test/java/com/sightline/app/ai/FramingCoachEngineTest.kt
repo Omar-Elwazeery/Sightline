@@ -196,4 +196,133 @@ class FramingCoachEngineTest {
         assertFalse(cleared.isSubjectPinned)
         assertTrue(cleared.trackedBox != null && cleared.trackedBox.right > 0.50f)
     }
+
+    @Test
+    fun `hunt directed target bridges brief interior blur without flashing out of view`() {
+        val coach = FramingCoachEngine()
+        val rec = com.sightline.app.domain.HuntRecommendation(
+            subjectPoint = NormPoint(0.50f, 0.50f),
+            box = com.sightline.app.domain.NormBox(0.40f, 0.40f, 0.60f, 0.60f),
+            suggestedZoomRatio = 1.6f,
+            styleTag = "Subject",
+            headline = "Isolate subject"
+        )
+        val initial = coach.evaluate(
+            coachMode = CoachMode.AUTO,
+            scene = SceneFeatures(),
+            horizonTiltDegrees = 0f,
+            pinnedPatchBox = NormalizedBox(0.40f, 0.40f, 0.60f, 0.60f),
+            isPatchTrackerActive = true,
+            huntRecommendation = rec
+        )
+        assertEquals(CoachStatus.LOCKED, initial.status)
+
+        // 3 consecutive AF/zoom blur frames while target is centered inside interior -> holds lock cleanly
+        repeat(3) {
+            val bridged = coach.evaluate(
+                coachMode = CoachMode.AUTO,
+                scene = SceneFeatures(),
+                horizonTiltDegrees = 0f,
+                pinnedPatchBox = null,
+                isPatchTrackerActive = true
+            )
+            assertNotNull("Expected grace frame to hold target box", bridged.trackedBox)
+            assertFalse("Must not flash out of view during brief interior blur", bridged.headline.contains("out of view", ignoreCase = true))
+        }
+
+        // After grace expires (frame 5), emits Subject out of view
+        coach.evaluate(CoachMode.AUTO, SceneFeatures(), 0f, pinnedPatchBox = null, isPatchTrackerActive = true)
+        val lost = coach.evaluate(CoachMode.AUTO, SceneFeatures(), 0f, pinnedPatchBox = null, isPatchTrackerActive = true)
+        assertNull(lost.trackedBox)
+        assertTrue(lost.headline.contains("out of view", ignoreCase = true))
+    }
+
+    @Test
+    fun `off-center building slab does NOT hijack auto away from landscape horizon`() {
+        val coach = FramingCoachEngine()
+        val sideBuilding = NormalizedBox(left = 0.65f, top = 0.30f, right = 0.98f, bottom = 0.85f)
+        val scene = SceneFeatures(
+            objects = listOf(sideBuilding),
+            geometry = GeometryFeatures(
+                horizonStrength = 0.55f,
+                horizonY = 0.48f,
+                upperRegionInterest = 0.72f,
+                lowerRegionInterest = 0.25f
+            )
+        )
+        // Auto mode transitions cleanly to Landscape in 2 frames instead of hijacking to Object
+        coach.evaluate(CoachMode.AUTO, scene, horizonTiltDegrees = 0f)
+        val second = coach.evaluate(CoachMode.AUTO, scene, horizonTiltDegrees = 0f)
+        assertEquals("Landscape", second.modeTag)
+        assertEquals(2f / 3f, second.horizonTargetY ?: 0f, 0.02f)
+    }
+
+    @Test
+    fun `landscape horizon favors whichever half has richer visual content symmetrically`() {
+        val coach = FramingCoachEngine()
+        val upperRich = coach.evaluate(
+            coachMode = CoachMode.LANDSCAPE,
+            scene = SceneFeatures(
+                geometry = GeometryFeatures(
+                    horizonStrength = 0.60f,
+                    horizonY = 0.40f,
+                    upperRegionInterest = 0.75f,
+                    lowerRegionInterest = 0.25f
+                )
+            ),
+            horizonTiltDegrees = 0f
+        )
+        assertEquals(2f / 3f, upperRich.horizonTargetY ?: 0f, 0.02f)
+        assertTrue(upperRich.headline.contains("Tilt up", ignoreCase = true))
+
+        val lowerRich = coach.evaluate(
+            coachMode = CoachMode.LANDSCAPE,
+            scene = SceneFeatures(
+                geometry = GeometryFeatures(
+                    horizonStrength = 0.60f,
+                    horizonY = 0.60f,
+                    upperRegionInterest = 0.20f,
+                    lowerRegionInterest = 0.74f
+                )
+            ),
+            horizonTiltDegrees = 0f
+        )
+        assertEquals(1f / 3f, lowerRich.horizonTargetY ?: 0f, 0.02f)
+        assertTrue(lowerRich.headline.contains("Tilt down", ignoreCase = true))
+    }
+
+    @Test
+    fun `geometry extractor measures upper and lower region interest symmetrically`() {
+        val w = 80
+        val h = 100
+        // Frame A: rich vibrant upper half, flat dark lower half
+        val lumaA = ByteArray(w * h)
+        val argbA = IntArray(w * h)
+        // Frame B: flat dark upper half, rich vibrant lower half (exact vertical mirror)
+        val lumaB = ByteArray(w * h)
+        val argbB = IntArray(w * h)
+
+        for (y in 0 until h) {
+            for (x in 0 until w) {
+                val richR = if ((x / 3 + y / 3) % 2 == 0) 245 else 110
+                val richG = if ((x / 4) % 2 == 0) 140 else 45
+                val richB = 30
+                val richL = ((77 * richR + 150 * richG + 29 * richB) ushr 8).toByte()
+                val richP = (0xFF shl 24) or (richR shl 16) or (richG shl 8) or richB
+                val flatL = 40.toByte()
+                val flatP = 0xFF282828.toInt()
+                if (y < h / 2) {
+                    lumaA[y * w + x] = richL; argbA[y * w + x] = richP
+                    lumaB[y * w + x] = flatL; argbB[y * w + x] = flatP
+                } else {
+                    lumaA[y * w + x] = flatL; argbA[y * w + x] = flatP
+                    lumaB[y * w + x] = richL; argbB[y * w + x] = richP
+                }
+            }
+        }
+        val geoA = GeometryFeatureExtractor.extract(lumaA, w, h, argb = argbA)
+        val geoB = GeometryFeatureExtractor.extract(lumaB, w, h, argb = argbB)
+        assertTrue("Upper-rich frame should score higher upper interest", geoA.upperRegionInterest > geoA.lowerRegionInterest + 0.15f)
+        assertTrue("Lower-rich frame should score higher lower interest", geoB.lowerRegionInterest > geoB.upperRegionInterest + 0.15f)
+    }
 }

@@ -4,10 +4,15 @@ import java.io.BufferedReader
 import java.io.File
 import java.io.InputStream
 import java.io.InputStreamReader
+import java.util.Locale
 import kotlin.math.abs
+import kotlin.math.cbrt
+import kotlin.math.cos
+import kotlin.math.hypot
 import kotlin.math.max
 import kotlin.math.min
 import kotlin.math.pow
+import kotlin.math.tanh
 
 data class CubeLut(
     val size: Int,
@@ -15,8 +20,9 @@ data class CubeLut(
 )
 
 /**
- * Clean-room analytical 33x33x33 3D LUT generator for the 10 built-in film looks
- * plus a standard Adobe .cube parser for offline user-imported LUTs.
+ * Clean-room perceptual Oklab 33x33x33 3D LUT generator for all 16 built-in film looks,
+ * standard Adobe .cube parser for offline user-imported LUTs, and .cube exporter for
+ * baking custom Sightline recipes.
  */
 object LutGenerator {
 
@@ -26,7 +32,7 @@ object LutGenerator {
         if (preset == FilmLookPreset.NONE) {
             return generateIdentity(DEFAULT_CUBE_SIZE)
         }
-        val cacheFile = cacheDir?.let { File(File(it, "luts"), "${preset.id}_v2_$DEFAULT_CUBE_SIZE.bin") }
+        val cacheFile = cacheDir?.let { File(File(it, "luts"), "${preset.id}_v3_oklab_$DEFAULT_CUBE_SIZE.bin") }
         if (cacheFile != null && cacheFile.exists()) {
             val expectedLen = DEFAULT_CUBE_SIZE * DEFAULT_CUBE_SIZE * DEFAULT_CUBE_SIZE * 3
             val bytes = runCatching { cacheFile.readBytes() }.getOrNull()
@@ -82,6 +88,220 @@ object LutGenerator {
             }
         }
         return CubeLut(size, bytes)
+    }
+
+    /**
+     * Bakes the active PhotoRecipe color grade + base 3D LUT into a standard Adobe .cube string.
+     */
+    fun exportToCubeString(
+        title: String,
+        recipe: PhotoRecipe,
+        baseLut: CubeLut,
+        size: Int = DEFAULT_CUBE_SIZE
+    ): String {
+        val sb = StringBuilder(size * size * size * 24 + 128)
+        val cleanTitle = title.replace("\"", "'").ifBlank { "Sightline Look" }
+        sb.append("TITLE \"").append(cleanTitle).append("\"\n")
+        sb.append("LUT_3D_SIZE ").append(size).append("\n")
+        sb.append("DOMAIN_MIN 0.0 0.0 0.0\n")
+        sb.append("DOMAIN_MAX 1.0 1.0 1.0\n")
+
+        val adj = recipe.adjustments
+        val expGain = 2.0.pow(adj.exposure.toDouble()).toFloat()
+        val kContrast = 1f + adj.contrast * 0.55f
+        val useLut = recipe.look != FilmLookPreset.NONE || recipe.customLutPath != null
+        val lutK = if (useLut) adj.lookIntensity.coerceIn(0f, 1f) else 0f
+        val rgbCurve = ToneCurves.sampleChannel(adj.curves.rgb, 256)
+        val rCurve = ToneCurves.sampleChannel(adj.curves.red, 256)
+        val gCurve = ToneCurves.sampleChannel(adj.curves.green, 256)
+        val bCurve = ToneCurves.sampleChannel(adj.curves.blue, 256)
+        val gs = wheelOffset(adj.shadowGrade)
+        val gm = wheelOffset(adj.midtoneGrade)
+        val gh = wheelOffset(adj.highlightGrade)
+
+        val denom = (size - 1).coerceAtLeast(1).toFloat()
+        for (bi in 0 until size) {
+            val bIn = bi / denom
+            for (gi in 0 until size) {
+                val gIn = gi / denom
+                for (ri in 0 until size) {
+                    val rIn = ri / denom
+                    val (ro, go, bo) = evalDevelopColor(
+                        rIn, gIn, bIn, adj, expGain, kContrast,
+                        rgbCurve, rCurve, gCurve, bCurve, gs, gm, gh, baseLut, lutK
+                    )
+                    sb.append(String.format(Locale.US, "%.6f %.6f %.6f\n", ro, go, bo))
+                }
+            }
+        }
+        return sb.toString()
+    }
+
+    internal fun evalDevelopColor(
+        rIn: Float,
+        gIn: Float,
+        bIn: Float,
+        adj: LabAdjustments,
+        expGain: Float,
+        kContrast: Float,
+        rgbCurve: FloatArray,
+        rCurve: FloatArray,
+        gCurve: FloatArray,
+        bCurve: FloatArray,
+        gs: FloatArray,
+        gm: FloatArray,
+        gh: FloatArray,
+        baseLut: CubeLut,
+        lutK: Float
+    ): Triple<Float, Float, Float> {
+        var lr = srgbToLinear(rIn) * expGain * (1f + adj.temperature * 0.18f + adj.tint * 0.06f)
+        var lg = srgbToLinear(gIn) * expGain * (1f - adj.tint * 0.12f)
+        var lb = srgbToLinear(bIn) * expGain * (1f - adj.temperature * 0.18f + adj.tint * 0.06f)
+
+        // Linear RGB camera primary calibration (white-preserving)
+        if (abs(adj.calRedHue) > 1e-4f || abs(adj.calGreenHue) > 1e-4f || abs(adj.calBlueHue) > 1e-4f ||
+            abs(adj.calRedSat) > 1e-4f || abs(adj.calGreenSat) > 1e-4f || abs(adj.calBlueSat) > 1e-4f
+        ) {
+            val (cr, cg, cb) = applyPrimaryCalibrationLinear(lr, lg, lb, adj)
+            lr = cr; lg = cg; lb = cb
+        }
+
+        var r = linearToSrgb(max(0f, lr)).coerceIn(0f, 1f)
+        var g = linearToSrgb(max(0f, lg)).coerceIn(0f, 1f)
+        var b = linearToSrgb(max(0f, lb)).coerceIn(0f, 1f)
+
+        val luma = 0.2126f * r + 0.7152f * g + 0.0722f * b
+        val shadowMask = (1f - luma) * (1f - luma)
+        val highMask = luma * luma
+        r = (r + adj.shadows * 0.25f * shadowMask - adj.highlights * 0.25f * highMask).coerceIn(0f, 1f)
+        g = (g + adj.shadows * 0.25f * shadowMask - adj.highlights * 0.25f * highMask).coerceIn(0f, 1f)
+        b = (b + adj.shadows * 0.25f * shadowMask - adj.highlights * 0.25f * highMask).coerceIn(0f, 1f)
+
+        r = ((r - 0.5f) * kContrast + 0.5f).coerceIn(0f, 1f)
+        g = ((g - 0.5f) * kContrast + 0.5f).coerceIn(0f, 1f)
+        b = ((b - 0.5f) * kContrast + 0.5f).coerceIn(0f, 1f)
+
+        if (adj.fade > 0.001f) {
+            val lift = adj.fade * 0.14f
+            val scale = 1f - adj.fade * 0.22f
+            r = (r * scale + lift).coerceIn(0f, 1f)
+            g = (g * scale + lift).coerceIn(0f, 1f)
+            b = (b * scale + lift).coerceIn(0f, 1f)
+        }
+
+        r = rCurve[(rgbCurve[(r * 255f).toInt().coerceIn(0, 255)] * 255f).toInt().coerceIn(0, 255)]
+        g = gCurve[(rgbCurve[(g * 255f).toInt().coerceIn(0, 255)] * 255f).toInt().coerceIn(0, 255)]
+        b = bCurve[(rgbCurve[(b * 255f).toInt().coerceIn(0, 255)] * 255f).toInt().coerceIn(0, 255)]
+
+        val lum2 = 0.2126f * r + 0.7152f * g + 0.0722f * b
+        val maxC = max(r, max(g, b))
+        val minC = min(r, min(g, b))
+        val vibAmt = 1f + adj.vibrance * (1f - (maxC - minC)) * 0.85f
+        val satScale = vibAmt * (1f + adj.saturation)
+        r = (lum2 + (r - lum2) * satScale).coerceIn(0f, 1f)
+        g = (lum2 + (g - lum2) * satScale).coerceIn(0f, 1f)
+        b = (lum2 + (b - lum2) * satScale).coerceIn(0f, 1f)
+
+        // 3-Way Color Grading
+        val balLum = (lum2 + adj.gradeBalance * 0.25f).coerceIn(0f, 1f)
+        val wS = (1f - balLum) * (1f - balLum)
+        val wH = balLum * balLum
+        val wM = (1f - wS - wH).coerceIn(0f, 1f)
+        val lumShift = (adj.shadowGrade.lum * wS + adj.midtoneGrade.lum * wM + adj.highlightGrade.lum * wH) * 0.2f
+        r = (r + gs[0] * wS + gm[0] * wM + gh[0] * wH + lumShift).coerceIn(0f, 1f)
+        g = (g + gs[1] * wS + gm[1] * wM + gh[1] * wH + lumShift).coerceIn(0f, 1f)
+        b = (b + gs[2] * wS + gm[2] * wM + gh[2] * wH + lumShift).coerceIn(0f, 1f)
+
+        if (lutK > 0.001f) {
+            val (tr, tg, tb) = sampleLutTrilinear(baseLut, r, g, b)
+            r = (r + lutK * (tr - r)).coerceIn(0f, 1f)
+            g = (g + lutK * (tg - g)).coerceIn(0f, 1f)
+            b = (b + lutK * (tb - b)).coerceIn(0f, 1f)
+        }
+        return Triple(r, g, b)
+    }
+
+    private fun applyPrimaryCalibrationLinear(
+        r: Float,
+        g: Float,
+        b: Float,
+        adj: LabAdjustments
+    ): Triple<Float, Float, Float> {
+        val rh = adj.calRedHue * 0.22f
+        val gh = adj.calGreenHue * 0.22f
+        val bh = adj.calBlueHue * 0.22f
+        val rs = adj.calRedSat * 0.18f
+        val gs = adj.calGreenSat * 0.18f
+        val bs = adj.calBlueSat * 0.18f
+
+        var m00 = 1f + rs; var m01 = -rh * 0.5f - rs * 0.5f; var m02 = bh * 0.5f - rs * 0.5f
+        var m10 = rh * 0.5f - gs * 0.5f; var m11 = 1f + gs; var m12 = -bh * 0.5f - gs * 0.5f
+        var m20 = -rh * 0.5f - bs * 0.5f; var m21 = gh * 0.5f - bs * 0.5f; var m22 = 1f + bs
+
+        val s0 = (m00 + m01 + m02).coerceAtLeast(0.1f)
+        val s1 = (m10 + m11 + m12).coerceAtLeast(0.1f)
+        val s2 = (m20 + m21 + m22).coerceAtLeast(0.1f)
+        m00 /= s0; m01 /= s0; m02 /= s0
+        m10 /= s1; m11 /= s1; m12 /= s1
+        m20 /= s2; m21 /= s2; m22 /= s2
+
+        return Triple(
+            max(0f, m00 * r + m01 * g + m02 * b),
+            max(0f, m10 * r + m11 * g + m12 * b),
+            max(0f, m20 * r + m21 * g + m22 * b)
+        )
+    }
+
+    internal fun sampleLutTrilinear(lut: CubeLut, r: Float, g: Float, b: Float): Triple<Float, Float, Float> {
+        val s = lut.size
+        val maxI = (s - 1).coerceAtLeast(1)
+        val fr = r.coerceIn(0f, 1f) * maxI
+        val fg = g.coerceIn(0f, 1f) * maxI
+        val fb = b.coerceIn(0f, 1f) * maxI
+        val r0 = fr.toInt().coerceIn(0, maxI)
+        val g0 = fg.toInt().coerceIn(0, maxI)
+        val b0 = fb.toInt().coerceIn(0, maxI)
+        val r1 = min(r0 + 1, maxI)
+        val g1 = min(g0 + 1, maxI)
+        val b1 = min(b0 + 1, maxI)
+        val dr = fr - r0
+        val dg = fg - g0
+        val db = fb - b0
+
+        fun fetch(ri: Int, gi: Int, bi: Int, ch: Int): Float {
+            val idx = ((bi * s + gi) * s + ri) * 3 + ch
+            return (lut.rgbBytes[idx].toInt() and 0xFF) / 255f
+        }
+
+        fun interpCh(ch: Int): Float {
+            val c000 = fetch(r0, g0, b0, ch)
+            val c100 = fetch(r1, g0, b0, ch)
+            val c010 = fetch(r0, g1, b0, ch)
+            val c110 = fetch(r1, g1, b0, ch)
+            val c001 = fetch(r0, g0, b1, ch)
+            val c101 = fetch(r1, g0, b1, ch)
+            val c011 = fetch(r0, g1, b1, ch)
+            val c111 = fetch(r1, g1, b1, ch)
+
+            val c00 = c000 + dr * (c100 - c000)
+            val c10 = c010 + dr * (c110 - c010)
+            val c01 = c001 + dr * (c101 - c001)
+            val c11 = c011 + dr * (c111 - c011)
+            val c0 = c00 + dg * (c10 - c00)
+            val c1 = c01 + dg * (c11 - c01)
+            return c0 + db * (c1 - c0)
+        }
+
+        return Triple(interpCh(0), interpCh(1), interpCh(2))
+    }
+
+    internal fun wheelOffset(w: ColorGradeWheel): FloatArray {
+        if (w.sat <= 0.001f) return floatArrayOf(0f, 0f, 0f)
+        val rad = Math.toRadians(w.hueDeg.toDouble())
+        val r = (cos(rad) * w.sat * 0.22).toFloat()
+        val g = (cos(rad - 2.094395) * w.sat * 0.22).toFloat()
+        val b = (cos(rad + 2.094395) * w.sat * 0.22).toFloat()
+        return floatArrayOf(r, g, b)
     }
 
     fun parseCube(input: InputStream): CubeLut {
@@ -140,147 +360,188 @@ object LutGenerator {
         return CubeLut(size, bytes)
     }
 
+    /**
+     * Perceptual Oklab + filmic tanh highlight shoulder transform for all 16 built-in film stocks.
+     */
     private fun transformRgb(preset: FilmLookPreset, rIn: Float, gIn: Float, bIn: Float): Triple<Float, Float, Float> {
-        var r = rIn
-        var g = gIn
-        var b = bIn
-        val luma = 0.2126f * r + 0.7152f * g + 0.0722f * b
+        if (preset == FilmLookPreset.NONE) return Triple(rIn, gIn, bIn)
+
+        val linR = srgbToLinear(rIn)
+        val linG = srgbToLinear(gIn)
+        val linB = srgbToLinear(bIn)
+
+        // Monochrome stocks compute linear channel-mixed density with Oklab perceptual L shaping
+        if (preset == FilmLookPreset.CLASSIC_MONO) {
+            val yLin = (0.29f * linR + 0.59f * linG + 0.12f * linB).coerceIn(0f, 1f)
+            val lOk = cbrt(yLin.toDouble()).toFloat()
+            val shaped = filmicLightness(lOk, contrast = 0.30f, toe = 0.032f, shoulder = 0.975f)
+            val s = linearToSrgb((shaped * shaped * shaped).coerceIn(0f, 1f)).coerceIn(0f, 1f)
+            return Triple(s, s, s)
+        }
+        if (preset == FilmLookPreset.HIGH_KEY_MONO) {
+            val yLin = (0.34f * linR + 0.55f * linG + 0.11f * linB).coerceIn(0f, 1f)
+            val lOk = cbrt(yLin.toDouble()).toFloat().pow(0.88f)
+            val shaped = filmicLightness(lOk, contrast = 0.18f, toe = 0.055f, shoulder = 0.992f)
+            val s = linearToSrgb((shaped * shaped * shaped).coerceIn(0f, 1f)).coerceIn(0f, 1f)
+            return Triple(s, s, s)
+        }
+
+        val (l0, a0, b0) = linearSrgbToOklab(linR, linG, linB)
+        var l = l0
+        var a = a0
+        var b = b0
+
+        // Natural film highlight desaturation envelope so bright skies/skin roll softly to cream/white
+        val highRoll = 1f - 0.24f * l0 * l0 * l0
+        val shadowW = (1f - l0).pow(1.6f)
+        val midW = (4f * l0 * (1f - l0)).coerceIn(0f, 1f)
+        val highW = l0.pow(1.5f)
 
         when (preset) {
-            FilmLookPreset.NONE -> Unit
             FilmLookPreset.DAYLIGHT_400 -> {
-                r = sCurve(r, 0.16f, 0.02f, 0.96f)
-                g = sCurve(g, 0.16f, 0.018f, 0.955f)
-                b = sCurve(b, 0.14f, 0.024f, 0.93f)
-                // Gentle warm highlight + cool shadow
-                r += (1f - luma) * -0.015f + luma * 0.025f
-                g += luma * 0.01f
-                b += (1f - luma) * 0.02f - luma * 0.02f
+                l = filmicLightness(l0, contrast = 0.18f, toe = 0.025f, shoulder = 0.97f)
+                val sat = 1.03f * highRoll
+                a = a0 * sat + highW * 0.006f - shadowW * 0.005f
+                b = b0 * sat + highW * 0.014f - shadowW * 0.009f
             }
             FilmLookPreset.WARM_GOLD -> {
-                r = sCurve(r, 0.18f, 0.025f, 0.98f)
-                g = sCurve(g, 0.16f, 0.02f, 0.94f)
-                b = sCurve(b, 0.12f, 0.015f, 0.87f)
-                r += 0.03f * (1f - abs(luma - 0.5f))
-                g += 0.012f * luma
-                b -= 0.025f * luma
+                l = filmicLightness(l0, contrast = 0.20f, toe = 0.030f, shoulder = 0.975f)
+                val sat = 1.08f * highRoll
+                a = a0 * sat + midW * 0.010f + highW * 0.007f
+                b = b0 * sat + midW * 0.018f + highW * 0.024f
             }
             FilmLookPreset.NIGHT_TUNGSTEN -> {
-                r = sCurve(r, 0.20f, 0.01f, 0.94f)
-                g = sCurve(g, 0.20f, 0.015f, 0.96f)
-                b = sCurve(b, 0.18f, 0.03f, 1.0f)
-                val coolMask = (1f - luma).pow(1.4f)
-                r -= 0.035f * coolMask
-                g += 0.012f * coolMask
-                b += 0.05f * coolMask
+                l = filmicLightness(l0, contrast = 0.24f, toe = 0.018f, shoulder = 0.985f)
+                val sat = 0.96f * highRoll
+                a = a0 * sat - shadowW * 0.016f + highW * 0.004f
+                b = b0 * sat - shadowW * 0.028f + highW * 0.006f
             }
             FilmLookPreset.SOFT_PASTEL -> {
-                // Airy lifted toe, lowered contrast, soft minty greens
-                r = sCurve(r, 0.06f, 0.045f, 0.96f)
-                g = sCurve(g, 0.06f, 0.05f, 0.96f)
-                b = sCurve(b, 0.06f, 0.055f, 0.95f)
-                val satScale = 0.86f
-                r = luma + (r - luma) * satScale + 0.015f
-                g = luma + (g - luma) * satScale + 0.01f
-                b = luma + (b - luma) * satScale
+                l = filmicLightness(l0, contrast = 0.06f, toe = 0.065f, shoulder = 0.97f)
+                val sat = 0.84f * highRoll
+                a = a0 * sat + 0.003f * midW
+                b = b0 * sat + 0.008f * highW - 0.004f * shadowW
             }
             FilmLookPreset.EDITORIAL_MUTE -> {
-                r = sCurve(r, 0.28f, 0.005f, 0.95f)
-                g = sCurve(g, 0.28f, 0.005f, 0.95f)
-                b = sCurve(b, 0.26f, 0.01f, 0.94f)
-                val satScale = 0.78f
-                r = luma + (r - luma) * satScale
-                g = luma + (g - luma) * satScale
-                b = luma + (b - luma) * satScale
+                l = filmicLightness(l0, contrast = 0.28f, toe = 0.012f, shoulder = 0.955f)
+                val sat = 0.76f * highRoll
+                a = a0 * sat - 0.002f * shadowW
+                b = b0 * sat + 0.005f * highW - 0.004f * shadowW
             }
             FilmLookPreset.CRISP_CLEAN -> {
-                r = sCurve(r, 0.24f, 0.0f, 1.0f)
-                g = sCurve(g, 0.24f, 0.0f, 1.0f)
-                b = sCurve(b, 0.24f, 0.0f, 1.0f)
-                val satScale = 1.08f
-                r = luma + (r - luma) * satScale
-                g = luma + (g - luma) * satScale
-                b = luma + (b - luma) * satScale
+                l = filmicLightness(l0, contrast = 0.24f, toe = 0.0f, shoulder = 0.998f)
+                val sat = 1.09f * (1f - 0.12f * l0 * l0 * l0)
+                a = a0 * sat
+                b = b0 * sat
             }
             FilmLookPreset.GOLDEN_DUSK -> {
-                r = sCurve(r, 0.22f, 0.02f, 0.97f)
-                g = sCurve(g, 0.20f, 0.015f, 0.92f)
-                b = sCurve(b, 0.16f, 0.028f, 0.88f)
-                r += 0.035f * luma
-                b += 0.03f * (1f - luma) - 0.025f * luma
+                l = filmicLightness(l0, contrast = 0.22f, toe = 0.026f, shoulder = 0.965f)
+                val sat = 1.04f * highRoll
+                a = a0 * sat + highW * 0.016f + shadowW * 0.006f
+                b = b0 * sat + highW * 0.026f - shadowW * 0.016f
             }
             FilmLookPreset.CINE_TEAL -> {
-                r = sCurve(r, 0.24f, 0.015f, 0.96f)
-                g = sCurve(g, 0.22f, 0.02f, 0.95f)
-                b = sCurve(b, 0.20f, 0.022f, 0.93f)
-                val shadowW = (1f - luma).pow(1.35f)
-                val highW = luma.pow(1.2f)
-                r += highW * 0.042f - shadowW * 0.04f
-                g += shadowW * 0.015f + highW * 0.01f
-                b += shadowW * 0.045f - highW * 0.028f
+                l = filmicLightness(l0, contrast = 0.26f, toe = 0.020f, shoulder = 0.965f)
+                val sat = 1.05f * highRoll
+                a = a0 * sat - shadowW * 0.020f + highW * 0.015f
+                b = b0 * sat - shadowW * 0.022f + highW * 0.020f
             }
             FilmLookPreset.HONEY_GLOW -> {
-                r = sCurve(r, 0.14f, 0.035f, 0.98f)
-                g = sCurve(g, 0.12f, 0.028f, 0.94f)
-                b = sCurve(b, 0.10f, 0.018f, 0.85f)
-                val midW = 1f - abs(luma - 0.52f) * 1.8f
-                r += 0.045f * max(0f, midW) + 0.02f * luma
-                g += 0.024f * max(0f, midW)
-                b -= 0.03f * luma
+                l = filmicLightness(l0, contrast = 0.14f, toe = 0.045f, shoulder = 0.975f)
+                val sat = 1.02f * highRoll
+                a = a0 * sat + midW * 0.008f + highW * 0.005f
+                b = b0 * sat + midW * 0.028f + highW * 0.022f
             }
             FilmLookPreset.SIENNA_EARTH -> {
-                r = sCurve(r, 0.26f, 0.012f, 0.95f)
-                g = sCurve(g, 0.24f, 0.010f, 0.91f)
-                b = sCurve(b, 0.22f, 0.010f, 0.86f)
-                r += 0.032f * (1f - luma * 0.3f)
-                g -= 0.008f
-                b -= 0.028f
+                l = filmicLightness(l0, contrast = 0.27f, toe = 0.016f, shoulder = 0.955f)
+                val sat = 1.04f * highRoll
+                a = a0 * sat + 0.018f * (0.4f + 0.6f * midW)
+                b = b0 * sat + 0.020f * (0.3f + 0.7f * highW)
             }
             FilmLookPreset.ARCHIVE_74 -> {
-                r = sCurve(r, 0.12f, 0.055f, 0.92f)
-                g = sCurve(g, 0.12f, 0.050f, 0.90f)
-                b = sCurve(b, 0.10f, 0.045f, 0.84f)
-                val fadedSat = 0.84f
-                r = luma + (r - luma) * fadedSat + 0.022f
-                g = luma + (g - luma) * fadedSat + 0.010f
-                b = luma + (b - luma) * fadedSat - 0.012f
+                l = filmicLightness(l0, contrast = 0.12f, toe = 0.080f, shoulder = 0.930f)
+                val sat = 0.80f * highRoll
+                a = a0 * sat + 0.006f * midW
+                b = b0 * sat + 0.016f * (0.4f + 0.6f * highW)
             }
             FilmLookPreset.VELVET_CHROME -> {
-                r = sCurve(r, 0.34f, 0.0f, 0.99f)
-                g = sCurve(g, 0.33f, 0.0f, 0.985f)
-                b = sCurve(b, 0.32f, 0.005f, 0.98f)
-                val slideSat = 1.18f
-                r = luma + (r - luma) * slideSat
-                g = luma + (g - luma) * slideSat
-                b = luma + (b - luma) * slideSat
+                l = filmicLightness(l0, contrast = 0.34f, toe = 0.005f, shoulder = 0.992f)
+                val sat = 1.22f * (1f - 0.14f * l0 * l0 * l0)
+                a = a0 * sat
+                b = b0 * sat + 0.004f * highW - 0.005f * shadowW
             }
             FilmLookPreset.BLEACH_BYPASS -> {
-                val c = sCurve(luma, 0.42f, 0.0f, 0.98f)
-                val rC = sCurve(r, 0.35f, 0.0f, 0.98f)
-                val gC = sCurve(g, 0.35f, 0.0f, 0.98f)
-                val bC = sCurve(b, 0.35f, 0.0f, 0.98f)
-                r = rC * 0.48f + c * 0.52f - 0.006f * (1f - luma)
-                g = gC * 0.48f + c * 0.52f
-                b = bC * 0.48f + c * 0.52f + 0.010f * (1f - luma)
+                l = filmicLightness(l0, contrast = 0.40f, toe = 0.008f, shoulder = 0.980f)
+                val sat = 0.46f * highRoll
+                a = a0 * sat - 0.004f * shadowW
+                b = b0 * sat - 0.009f * shadowW + 0.003f * highW
             }
-            FilmLookPreset.CLASSIC_MONO -> {
-                val m = (0.28f * r + 0.59f * g + 0.13f * b).coerceIn(0f, 1f)
-                val c = sCurve(m, 0.30f, 0.018f, 0.97f)
-                r = c; g = c; b = c
-            }
-            FilmLookPreset.HIGH_KEY_MONO -> {
-                val m = (0.33f * r + 0.56f * g + 0.11f * b).coerceIn(0f, 1f)
-                val c = sCurve(m.pow(0.86f), 0.18f, 0.035f, 0.99f)
-                r = c; g = c; b = c
-            }
+            FilmLookPreset.NONE, FilmLookPreset.CLASSIC_MONO, FilmLookPreset.HIGH_KEY_MONO -> Unit
         }
-        return Triple(r.coerceIn(0f, 1f), g.coerceIn(0f, 1f), b.coerceIn(0f, 1f))
+
+        // Preserve neutral gray chroma on near-achromatic presets when tint wasn't intentionally added
+        val chroma = hypot(a.toDouble(), b.toDouble()).toFloat()
+        if (chroma > 0.34f) {
+            val scale = 0.34f / chroma
+            a *= scale
+            b *= scale
+        }
+
+        val (outLinR, outLinG, outLinB) = oklabToLinearSrgb(l.coerceIn(0f, 1f), a, b)
+        return Triple(
+            linearToSrgb(outLinR.coerceIn(0f, 1f)).coerceIn(0f, 1f),
+            linearToSrgb(outLinG.coerceIn(0f, 1f)).coerceIn(0f, 1f),
+            linearToSrgb(outLinB.coerceIn(0f, 1f)).coerceIn(0f, 1f)
+        )
     }
 
-    private fun sCurve(x: Float, strength: Float, toe: Float, shoulder: Float): Float {
+    private fun filmicLightness(x: Float, contrast: Float, toe: Float, shoulder: Float): Float {
         val c = x.coerceIn(0f, 1f)
+        // Smooth perceptual S-curve
         val s = c * c * (3f - 2f * c)
-        val blended = c + strength * (s - c)
-        return (toe + blended * (shoulder - toe)).coerceIn(0f, 1f)
+        val blended = c + contrast * (s - c)
+        // Soft tanh highlight shoulder roll-off above knee 0.72
+        val knee = 0.72f
+        val rolled = if (blended <= knee) {
+            blended
+        } else {
+            val head = (1f - knee).coerceAtLeast(0.05f)
+            knee + head * tanh(((blended - knee) / head).toDouble()).toFloat()
+        }
+        return (toe + rolled * (shoulder - toe)).coerceIn(0f, 1f)
+    }
+
+    internal fun srgbToLinear(c: Float): Float =
+        if (c <= 0.04045f) c / 12.92f else ((c + 0.055f) / 1.055f).pow(2.4f)
+
+    internal fun linearToSrgb(c: Float): Float {
+        val x = max(0f, c)
+        return if (x <= 0.0031308f) x * 12.92f else 1.055f * x.pow(1f / 2.4f) - 0.055f
+    }
+
+    internal fun linearSrgbToOklab(r: Float, g: Float, b: Float): Triple<Float, Float, Float> {
+        val l = 0.4122214708f * r + 0.5363325363f * g + 0.0514459929f * b
+        val m = 0.2119034982f * r + 0.6806995451f * g + 0.1073969566f * b
+        val s = 0.0883024619f * r + 0.2817188376f * g + 0.6299787005f * b
+        val lC = cbrt(max(0.0, l.toDouble())).toFloat()
+        val mC = cbrt(max(0.0, m.toDouble())).toFloat()
+        val sC = cbrt(max(0.0, s.toDouble())).toFloat()
+        val okL = 0.2104542553f * lC + 0.7936177850f * mC - 0.0040720468f * sC
+        val okA = 1.9779984951f * lC - 2.4285922050f * mC + 0.4505937099f * sC
+        val okB = 0.0259040371f * lC + 0.7827717662f * mC - 0.8086757660f * sC
+        return Triple(okL, okA, okB)
+    }
+
+    internal fun oklabToLinearSrgb(okL: Float, okA: Float, okB: Float): Triple<Float, Float, Float> {
+        val lC = okL + 0.3963377774f * okA + 0.2158037573f * okB
+        val mC = okL - 0.1055613458f * okA - 0.0638541728f * okB
+        val sC = okL - 0.0894841775f * okA - 1.2914855480f * okB
+        val l = lC * lC * lC
+        val m = mC * mC * mC
+        val s = sC * sC * sC
+        val r = +4.0767416621f * l - 3.3077115913f * m + 0.2309699292f * s
+        val g = -1.2684380046f * l + 2.6097574011f * m - 0.3413193965f * s
+        val b = -0.0041960863f * l - 0.7034186147f * m + 1.7076147010f * s
+        return Triple(r, g, b)
     }
 }

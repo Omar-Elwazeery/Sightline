@@ -21,14 +21,15 @@ import com.google.mlkit.vision.pose.PoseLandmark
 import com.google.mlkit.vision.pose.defaults.PoseDetectorOptions
 import com.sightline.app.data.PoseCatalog
 import com.sightline.app.domain.CoachMode
+import com.sightline.app.domain.CoachStatus
 import com.sightline.app.domain.CoachingInstruction
 import com.sightline.app.domain.CompositionGeometry
 import com.sightline.app.domain.CompositionRule
 import com.sightline.app.domain.GuideTransform
+import com.sightline.app.domain.HuntRecommendation
 import com.sightline.app.domain.NormPoint
 import com.sightline.app.domain.OrientationMath
 import com.sightline.app.domain.OverlayState
-import com.sightline.app.domain.PhotoAssignments
 import com.sightline.app.domain.PoseJoint
 import com.sightline.app.domain.PoseMatchResult
 import com.sightline.app.domain.ViewfinderBounds
@@ -49,7 +50,8 @@ data class AnalysisOutput(
     val patchScore: Double = 0.0,
     val patchMargin: Double = 0.0,
     val poseResult: PoseMatchResult? = null,
-    val assignmentCompletedId: String? = null
+    val poseSuggestions: List<PoseSuggestion> = emptyList(),
+    val huntCandidates: List<HuntRecommendation> = emptyList()
 )
 
 /**
@@ -68,11 +70,14 @@ class SceneAnalyzer {
 
     private var lastClearPinNonce: Int = 0
     private var lastHuntNonce: Int = 0
+    private var deferredHuntFrames: Int = 0
     private var lastMaskRule: CompositionRule? = null
     private var lastMaskTransform: GuideTransform? = null
     private var lastMaskW: Int = 0
     private var lastMaskH: Int = 0
     private var cachedMask: BooleanArray? = null
+    private var frameCounter: Int = 0
+    private var cachedLabels: List<ImageLabel> = emptyList()
 
     @Synchronized
     fun start() {
@@ -101,6 +106,9 @@ class SceneAnalyzer {
         coach.reset()
         patchTracker.clear()
         boundsSmoother.reset()
+        frameCounter = 0
+        cachedLabels = emptyList()
+        deferredHuntFrames = 0
     }
 
     @Synchronized
@@ -118,6 +126,9 @@ class SceneAnalyzer {
         patchTracker.clear()
         boundsSmoother.reset()
         lastHuntNonce = 0
+        deferredHuntFrames = 0
+        frameCounter = 0
+        cachedLabels = emptyList()
     }
 
     fun analyze(
@@ -129,6 +140,8 @@ class SceneAnalyzer {
         cropPixels: IntArray = IntArray(0),
         currentState: OverlayState,
         pendingPinPoint: NormPoint? = null,
+        repinDirectedPoint: NormPoint? = null,
+        selectedHuntCandidate: HuntRecommendation? = null,
         capturePxPerDp: Float? = null
     ): AnalysisOutput {
         val cropW = cropBitmap.width
@@ -152,8 +165,11 @@ class SceneAnalyzer {
         }
 
         val uprightTap = pendingPinPoint?.let { OrientationMath.screenToUpright(it, deviceRot) }
+        val uprightRepin = repinDirectedPoint?.let { OrientationMath.screenToUpright(it, deviceRot) }
         if (uprightTap != null && uprightPixels.isNotEmpty()) {
             patchTracker.pinAt(uprightPixels, uprightW, uprightH, uprightTap.x, uprightTap.y)
+        } else if (uprightRepin != null && uprightPixels.isNotEmpty()) {
+            patchTracker.pinAt(uprightPixels, uprightW, uprightH, uprightRepin.x, uprightRepin.y)
         }
 
         val detectedRawBounds = if (currentState.autoFitViewfinder && !currentState.isResizeMode) {
@@ -167,10 +183,16 @@ class SceneAnalyzer {
             null
         }
 
-        val trackedPatchUpright: NormalizedBox? = if (uprightTap == null && patchTracker.isActive && uprightPixels.isNotEmpty()) {
-            patchTracker.track(uprightPixels, uprightW, uprightH)
-        } else {
-            null
+        val trackedPatchUpright: NormalizedBox? = when {
+            uprightRepin != null -> NormalizedBox(
+                left = (uprightRepin.x - 0.08f).coerceIn(0f, 0.84f),
+                top = (uprightRepin.y - 0.07f).coerceIn(0f, 0.86f),
+                right = (uprightRepin.x + 0.08f).coerceIn(0.16f, 1f),
+                bottom = (uprightRepin.y + 0.07f).coerceIn(0.14f, 1f)
+            )
+            uprightTap == null && patchTracker.isActive && uprightPixels.isNotEmpty() ->
+                patchTracker.track(uprightPixels, uprightW, uprightH)
+            else -> null
         }
 
         // Build guide & HUD exclusion masks directly in viewer-upright coordinates
@@ -227,11 +249,18 @@ class SceneAnalyzer {
             latch.countDown()
         }
 
-        if (labeler != null) {
+        val runLabeler = (frameCounter % 4 == 0) || cachedLabels.isEmpty()
+        frameCounter++
+
+        if (labeler != null && runLabeler) {
             labeler.process(inputImage)
-                .addOnSuccessListener { labelsResult = it }
+                .addOnSuccessListener {
+                    labelsResult = it
+                    cachedLabels = it
+                }
                 .addOnCompleteListener { latch.countDown() }
         } else {
+            labelsResult = cachedLabels
             latch.countDown()
         }
 
@@ -247,7 +276,8 @@ class SceneAnalyzer {
             luma = uprightLuma,
             width = uprightW,
             height = uprightH,
-            exclusionMask = uprightMask
+            exclusionMask = uprightMask,
+            argb = uprightPixels
         )
 
         latch.await(800L, TimeUnit.MILLISECONDS)
@@ -280,47 +310,86 @@ class SceneAnalyzer {
             geometry = geometry
         )
 
-        val huntRec = if (currentState.pendingHuntNonce != lastHuntNonce) {
-            lastHuntNonce = currentState.pendingHuntNonce
-            WholeFrameHunter.hunt(
-                luma = uprightLuma,
-                argb = uprightPixels,
-                width = uprightW,
-                height = uprightH,
-                scene = sceneFeatures
-            )?.also { rec ->
+        var isHuntDeferred = false
+        var freshHuntCandidates: List<HuntRecommendation> = emptyList()
+        val huntRec = when {
+            selectedHuntCandidate != null -> {
                 if (uprightPixels.isNotEmpty()) {
-                    patchTracker.pinAt(uprightPixels, uprightW, uprightH, rec.subjectPoint.x, rec.subjectPoint.y)
+                    patchTracker.pinAt(
+                        uprightPixels,
+                        uprightW,
+                        uprightH,
+                        selectedHuntCandidate.subjectPoint.x,
+                        selectedHuntCandidate.subjectPoint.y
+                    )
+                }
+                selectedHuntCandidate
+            }
+            currentState.pendingHuntNonce != lastHuntNonce -> {
+                if (!currentState.isDeviceSteady && deferredHuntFrames < 6) {
+                    deferredHuntFrames++
+                    isHuntDeferred = true
+                    null
+                } else {
+                    deferredHuntFrames = 0
+                    lastHuntNonce = currentState.pendingHuntNonce
+                    val found = WholeFrameHunter.huntTopCandidates(
+                        luma = uprightLuma,
+                        argb = uprightPixels,
+                        width = uprightW,
+                        height = uprightH,
+                        scene = sceneFeatures,
+                        maxCandidates = 3
+                    )
+                    freshHuntCandidates = found
+                    found.firstOrNull()?.also { rec ->
+                        if (uprightPixels.isNotEmpty()) {
+                            patchTracker.pinAt(uprightPixels, uprightW, uprightH, rec.subjectPoint.x, rec.subjectPoint.y)
+                        }
+                    }
                 }
             }
+            else -> {
+                deferredHuntFrames = 0
+                null
+            }
+        }
+
+        val poseSuggestions = if (needsPose) {
+            PoseSceneSuggester.suggest(sceneFeatures)
         } else {
-            null
+            emptyList()
         }
 
         val poseResult = if (needsPose) {
             val template = PoseCatalog.byId(currentState.activePoseId) ?: PoseCatalog.ALL.first()
             val (detectedJoints, confidences) = extractNormalizedPose(poseDetection, uprightW, uprightH)
-            PoseAlignmentScorer.score(detectedJoints, template, confidences)
+            PoseAlignmentScorer.score(detectedJoints, template, confidences, currentState.poseTransform)
         } else {
             null
         }
 
-        val coaching = coach.evaluate(
-            coachMode = currentState.coachMode,
-            scene = sceneFeatures,
-            horizonTiltDegrees = currentState.horizonTiltDegrees,
-            pendingPinPoint = uprightTap,
-            clearPinNonce = currentState.clearPinNonce,
-            pinnedPatchBox = trackedPatchUpright,
-            isPatchTrackerActive = patchTracker.isActive,
-            activeManualFrame = currentState.activeManualFrame,
-            huntRecommendation = huntRec,
-            poseResult = poseResult
-        )
-
-        val completedAssignmentId = PhotoAssignments.byId(currentState.activeAssignmentId)
-            ?.takeIf { it.isSatisfied(sceneFeatures, coaching) }
-            ?.id
+        val coaching = if (isHuntDeferred) {
+            CoachingInstruction(
+                status = CoachStatus.ADJUST,
+                headline = "Hold still to scan…",
+                modeTag = "Hunt",
+                suggestedRule = currentState.activeRule
+            )
+        } else {
+            coach.evaluate(
+                coachMode = currentState.coachMode,
+                scene = sceneFeatures,
+                horizonTiltDegrees = currentState.horizonTiltDegrees,
+                pendingPinPoint = uprightTap,
+                clearPinNonce = currentState.clearPinNonce,
+                pinnedPatchBox = trackedPatchUpright,
+                isPatchTrackerActive = patchTracker.isActive,
+                activeManualFrame = currentState.activeManualFrame,
+                huntRecommendation = huntRec,
+                poseResult = poseResult
+            )
+        }
 
         return AnalysisOutput(
             coaching = coaching,
@@ -335,7 +404,8 @@ class SceneAnalyzer {
             patchScore = patchTracker.lastScore,
             patchMargin = patchTracker.lastMargin,
             poseResult = poseResult,
-            assignmentCompletedId = completedAssignmentId
+            poseSuggestions = poseSuggestions,
+            huntCandidates = freshHuntCandidates
         )
     }
 

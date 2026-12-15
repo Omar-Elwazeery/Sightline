@@ -46,6 +46,23 @@ class HybridSubjectPredictorTest {
     }
 
     @Test
+    fun directedTargetExtrapolatesBeyond400MsAndCapsAt2200Ms() {
+        val predictor = HybridSubjectPredictor()
+        predictor.onVisualAnchor(
+            point = NormPoint(0.50f, 0.50f),
+            box = NormBox(0.35f, 0.35f, 0.65f, 0.65f),
+            nowMs = 1000L,
+            isDirectedTarget = true
+        )
+        val midPan = predictor.onGyroDelta(dx = 0.08f, dy = -0.05f, nowMs = 2000L)
+        assertNotNull(midPan)
+        assertEquals(0.58f, midPan!!.point!!.x, 1e-4f)
+        assertEquals(0.45f, midPan.point!!.y, 1e-4f)
+
+        assertNull(predictor.onGyroDelta(dx = 0.01f, dy = 0f, nowMs = 3300L))
+    }
+
+    @Test
     fun gyroRatesRotateAcrossPortraitAndLandscape() {
         val (dx0, dy0) = com.sightline.app.sensor.GyroMotionTracker.mapAngularRatesToUpright(0.2f, 0.5f, 0)
         assertEquals(0.5f, dx0, 1e-4f)
@@ -55,5 +72,29 @@ class HybridSubjectPredictorTest {
         assertEquals(0.2f, dx90, 1e-4f)
         assertEquals(-0.5f, dy90, 1e-4f)
         assertTrue(dx90 != dx0)
+    }
+
+    @Test
+    fun steadyMicroJitterInsideDeadband_holdsPositionAndBoxFrozen() {
+        val predictor = HybridSubjectPredictor()
+        val initPt = NormPoint(0.50f, 0.50f)
+        val initBox = NormBox(0.38f, 0.36f, 0.62f, 0.64f)
+        predictor.onVisualAnchor(initPt, initBox, nowMs = 1000L, isSteady = true, isDirectedTarget = true)
+
+        // Small +-1.2% ML Kit / ZNCC frame noise while steady must produce zero movement
+        val jittered = predictor.onVisualAnchor(
+            point = NormPoint(0.512f, 0.491f),
+            box = NormBox(0.391f, 0.352f, 0.631f, 0.633f),
+            nowMs = 1120L,
+            isSteady = true,
+            isDirectedTarget = true
+        )
+        assertEquals(0.50f, jittered.point!!.x, 1e-5f)
+        assertEquals(0.50f, jittered.point!!.y, 1e-5f)
+        assertEquals(0.38f, jittered.box!!.left, 1e-5f)
+        assertEquals(0.64f, jittered.box!!.bottom, 1e-5f)
+
+        // Zero gyro delta returns null (no redundant redraw)
+        assertNull(predictor.onGyroDelta(0f, 0f, nowMs = 1136L))
     }
 }

@@ -12,6 +12,7 @@ import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
+import androidx.compose.foundation.gestures.detectDragGestures
 import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
@@ -30,6 +31,7 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.Icon
 import androidx.compose.material3.Text
@@ -37,6 +39,7 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateListOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -51,22 +54,28 @@ import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.ImageBitmap
+import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontStyle
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.IntSize
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.viewinterop.AndroidView
 import com.sightline.app.data.OverlayStateHolder
 import com.sightline.app.lab.BorderRenderer
 import com.sightline.app.lab.BorderStyle
+import com.sightline.app.lab.CaptionFont
+import com.sightline.app.lab.ColorGradeWheel
 import com.sightline.app.lab.CpuLabFallback
 import com.sightline.app.lab.CubeLut
 import com.sightline.app.lab.ExifPreserver
@@ -90,7 +99,13 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import java.io.File
 import java.io.FileOutputStream
+import kotlin.math.PI
+import kotlin.math.atan2
+import kotlin.math.cos
+import kotlin.math.hypot
 import kotlin.math.roundToInt
+import kotlin.math.sin
+import kotlin.random.Random
 
 private enum class LabTab(val label: String, val icon: ImageVector) {
     LOOKS("Looks", SightlineIcons.FilmRoll),
@@ -117,7 +132,9 @@ fun LabEditorScreen(
     var activeTab by remember { mutableStateOf(LabTab.LOOKS) }
     var compareOriginal by remember { mutableStateOf(false) }
     var isExporting by remember { mutableStateOf(false) }
-    var selectedHslBand by remember { mutableStateOf(0) }
+    var selectedHslBand by remember { mutableIntStateOf(0) }
+    var selectedGradeZone by remember { mutableIntStateOf(0) } // 0=Shadows, 1=Midtones, 2=Highlights
+    var previewBoxSize by remember { mutableStateOf(IntSize(1, 1)) }
 
     var previewBitmap by remember { mutableStateOf<Bitmap?>(null) }
     var lookSwatches by remember { mutableStateOf<Map<FilmLookPreset, ImageBitmap>>(emptyMap()) }
@@ -161,6 +178,32 @@ fun LabEditorScreen(
             if (savedPath != null) {
                 pushEdit(recipe.copy(customLutPath = savedPath))
             }
+        }
+    }
+
+    val cubeExporter = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.CreateDocument("application/octet-stream")
+    ) { uri: Uri? ->
+        if (uri == null) return@rememberLauncherForActivityResult
+        scope.launch {
+            val ok = withContext(Dispatchers.IO) {
+                runCatching {
+                    val cubeStr = LutGenerator.exportToCubeString(
+                        title = "Sightline ${recipe.look.label}",
+                        recipe = recipe,
+                        baseLut = activeLut
+                    )
+                    context.contentResolver.openOutputStream(uri)?.use { out ->
+                        out.write(cubeStr.toByteArray(Charsets.UTF_8))
+                    }
+                    true
+                }.getOrDefault(false)
+            }
+            Toast.makeText(
+                context,
+                if (ok) "Exported .cube LUT" else "Failed to export .cube",
+                Toast.LENGTH_SHORT
+            ).show()
         }
     }
 
@@ -245,7 +288,15 @@ fun LabEditorScreen(
                     if (beforeBmp !== fullSrc) beforeBmp.recycle()
                     card
                 } else {
-                    BorderRenderer.render(developed, recipe.border, exifSummary, recipe.seed)
+                    BorderRenderer.render(
+                        photo = developed,
+                        style = recipe.border,
+                        exif = exifSummary,
+                        seed = recipe.seed,
+                        borderSize = recipe.borderSize,
+                        captionText = recipe.captionText,
+                        captionFont = recipe.captionFont
+                    )
                 }
                 val savedUri = ExifPreserver.saveJpegToGalleryWithExif(
                     context = context,
@@ -366,6 +417,8 @@ fun LabEditorScreen(
         }
 
         // Live GLES 3.0 Preview with dynamic Border Frame visualization & press-hold compare
+        val frameScale = recipe.borderSize.coerceIn(0.4f, 1.8f)
+        val hasCustomCaption = recipe.captionText.isNotBlank()
         val frameBg = when (recipe.border) {
             BorderStyle.PLAIN_WHITE, BorderStyle.SPECS -> Color(0xFFFAF8F2)
             BorderStyle.PAPER -> Color(0xFFF2EDE2)
@@ -374,26 +427,27 @@ fun LabEditorScreen(
             BorderStyle.PLAIN_BLACK -> Color(0xFF0A0A09)
             BorderStyle.FILM_STRIP -> Color(0xFF11100E)
             BorderStyle.NEGATIVE -> Color(0xFF141210)
-            BorderStyle.NONE, BorderStyle.DATE_STAMP -> SightlineColors.SurfaceLow
+            BorderStyle.NONE, BorderStyle.DATE_STAMP -> if (hasCustomCaption) Color(0xFFFAF8F2) else SightlineColors.SurfaceLow
         }
         val sidePad = when (recipe.border) {
-            BorderStyle.NONE, BorderStyle.DATE_STAMP -> 0.dp
-            BorderStyle.GALLERY_MAT -> 22.dp
-            BorderStyle.FILM_STRIP -> 18.dp
-            else -> 12.dp
+            BorderStyle.NONE, BorderStyle.DATE_STAMP -> if (hasCustomCaption) (10f * frameScale).dp else 0.dp
+            BorderStyle.GALLERY_MAT -> (20f * frameScale).dp
+            BorderStyle.FILM_STRIP -> (16f * frameScale).dp
+            else -> (11f * frameScale).dp
         }
         val topPad = when (recipe.border) {
-            BorderStyle.NONE, BorderStyle.DATE_STAMP -> 0.dp
-            BorderStyle.GALLERY_MAT -> 22.dp
-            BorderStyle.NEGATIVE -> 16.dp
-            else -> 12.dp
+            BorderStyle.NONE, BorderStyle.DATE_STAMP -> if (hasCustomCaption) (10f * frameScale).dp else 0.dp
+            BorderStyle.GALLERY_MAT -> (20f * frameScale).dp
+            BorderStyle.NEGATIVE -> (14f * frameScale).dp
+            else -> (11f * frameScale).dp
         }
         val botPad = when (recipe.border) {
-            BorderStyle.NONE, BorderStyle.DATE_STAMP -> 0.dp
-            BorderStyle.GALLERY_MAT -> 22.dp
+            BorderStyle.NONE, BorderStyle.DATE_STAMP -> if (hasCustomCaption) 6.dp else 0.dp
+            BorderStyle.GALLERY_MAT -> if (hasCustomCaption) 6.dp else (20f * frameScale).dp
             BorderStyle.SPECS, BorderStyle.INSTANT, BorderStyle.NEGATIVE -> 6.dp
-            else -> 12.dp
+            else -> if (hasCustomCaption) 6.dp else (11f * frameScale).dp
         }
+        val canDragLeak = activeTab == LabTab.FX && recipe.adjustments.lightLeak > 0.01f
 
         Box(
             modifier = Modifier
@@ -403,14 +457,26 @@ fun LabEditorScreen(
                 .clip(RoundedCornerShape(16.dp))
                 .background(frameBg)
                 .border(1.dp, SightlineColors.ImageOutline, RoundedCornerShape(16.dp))
-                .pointerInput(Unit) {
-                    detectTapGestures(
-                        onPress = {
-                            compareOriginal = true
-                            tryAwaitRelease()
-                            compareOriginal = false
+                .onSizeChanged { previewBoxSize = it }
+                .pointerInput(canDragLeak) {
+                    if (canDragLeak) {
+                        detectDragGestures { change, _ ->
+                            change.consume()
+                            val nx = (change.position.x / previewBoxSize.width.coerceAtLeast(1)).coerceIn(0.02f, 0.98f)
+                            val ny = (change.position.y / previewBoxSize.height.coerceAtLeast(1)).coerceIn(0.02f, 0.98f)
+                            recipe = recipe.copy(
+                                adjustments = recipe.adjustments.copy(leakX = nx, leakY = ny)
+                            )
                         }
-                    )
+                    } else {
+                        detectTapGestures(
+                            onPress = {
+                                compareOriginal = true
+                                tryAwaitRelease()
+                                compareOriginal = false
+                            }
+                        )
+                    }
                 }
         ) {
             Column(
@@ -435,6 +501,42 @@ fun LabEditorScreen(
                         }
                     )
 
+                    if (canDragLeak && !compareOriginal) {
+                        Canvas(modifier = Modifier.fillMaxSize()) {
+                            val cx = recipe.adjustments.leakX * size.width
+                            val cy = recipe.adjustments.leakY * size.height
+                            drawCircle(
+                                color = Color(0x44FFD60A),
+                                radius = 18.dp.toPx(),
+                                center = Offset(cx, cy)
+                            )
+                            drawCircle(
+                                color = Color(0xFFFFD60A),
+                                radius = 10.dp.toPx(),
+                                center = Offset(cx, cy),
+                                style = Stroke(width = 1.8.dp.toPx())
+                            )
+                            drawCircle(
+                                color = Color(0xFFFFD60A),
+                                radius = 3.dp.toPx(),
+                                center = Offset(cx, cy)
+                            )
+                        }
+                        Box(
+                            modifier = Modifier
+                                .align(Alignment.TopCenter)
+                                .padding(top = 8.dp)
+                                .clip(RoundedCornerShape(50))
+                                .background(Color(0xC8090908))
+                                .padding(horizontal = 10.dp, vertical = 3.dp)
+                        ) {
+                            Text(
+                                text = "DRAG PHOTO TO PLACE LIGHT LEAK",
+                                style = SightlineTypography.monoMeta(9.sp, SightlineColors.FilmAmber, FontWeight.SemiBold)
+                            )
+                        }
+                    }
+
                     if (recipe.border == BorderStyle.DATE_STAMP && !compareOriginal) {
                         Text(
                             text = exifSummary.formatRetroDate(),
@@ -448,8 +550,18 @@ fun LabEditorScreen(
                     }
                 }
 
-                // Live Border footers below the GLSurfaceView so SurfaceView never overlaps them
+                // Live Border footers & custom captions below the GLSurfaceView so SurfaceView never overlaps them
                 if (!compareOriginal) {
+                    val captionFamily = when (recipe.captionFont) {
+                        CaptionFont.NONE, CaptionFont.SERIF_CLASSIC, CaptionFont.EDITORIAL_ITALIC -> FontFamily.Serif
+                        CaptionFont.TYPEWRITER_MONO -> FontFamily.Monospace
+                        CaptionFont.MINIMAL_SANS -> FontFamily.SansSerif
+                        CaptionFont.HANDWRITTEN_SCRIPT -> FontFamily.Cursive
+                    }
+                    val captionStyle = when (recipe.captionFont) {
+                        CaptionFont.EDITORIAL_ITALIC, CaptionFont.HANDWRITTEN_SCRIPT -> FontStyle.Italic
+                        else -> FontStyle.Normal
+                    }
                     when (recipe.border) {
                         BorderStyle.SPECS -> {
                             Column(
@@ -459,8 +571,9 @@ fun LabEditorScreen(
                                 horizontalAlignment = Alignment.CenterHorizontally
                             ) {
                                 Text(
-                                    text = exifSummary.formatCameraLine().uppercase(),
-                                    fontFamily = FontFamily.Serif,
+                                    text = if (hasCustomCaption) recipe.captionText.trim() else exifSummary.formatCameraLine().uppercase(),
+                                    fontFamily = if (hasCustomCaption && recipe.captionFont != CaptionFont.NONE) captionFamily else FontFamily.Serif,
+                                    fontStyle = if (hasCustomCaption) captionStyle else FontStyle.Normal,
                                     fontWeight = FontWeight.Bold,
                                     fontSize = 11.5.sp,
                                     color = Color(0xFF181715),
@@ -482,9 +595,9 @@ fun LabEditorScreen(
                                 contentAlignment = Alignment.Center
                             ) {
                                 Text(
-                                    text = exifSummary.formatRetroDate(),
-                                    fontFamily = FontFamily.Serif,
-                                    fontStyle = FontStyle.Italic,
+                                    text = if (hasCustomCaption) recipe.captionText.trim() else exifSummary.formatRetroDate(),
+                                    fontFamily = if (recipe.captionFont == CaptionFont.NONE) FontFamily.Serif else captionFamily,
+                                    fontStyle = if (recipe.captionFont == CaptionFont.NONE) FontStyle.Italic else captionStyle,
                                     fontSize = 13.sp,
                                     color = Color(0xFF2A2824)
                                 )
@@ -507,7 +620,26 @@ fun LabEditorScreen(
                                 )
                             }
                         }
-                        else -> Unit
+                        else -> {
+                            if (hasCustomCaption && recipe.border != BorderStyle.FILM_STRIP) {
+                                Box(
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .padding(vertical = 7.dp),
+                                    contentAlignment = Alignment.Center
+                                ) {
+                                    Text(
+                                        text = recipe.captionText.trim(),
+                                        fontFamily = captionFamily,
+                                        fontStyle = captionStyle,
+                                        fontSize = 12.5.sp,
+                                        color = if (recipe.border == BorderStyle.PLAIN_BLACK) Color(0xFFEAE6DC) else Color(0xFF24221F),
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis
+                                    )
+                                }
+                            }
+                        }
                     }
                 }
             }
@@ -627,6 +759,37 @@ fun LabEditorScreen(
                                     color = SightlineColors.WarmStone
                                 )
                             }
+                            Column(
+                                modifier = Modifier
+                                    .width(74.dp)
+                                    .height(106.dp)
+                                    .clip(RoundedCornerShape(12.dp))
+                                    .background(SightlineColors.SurfaceLow)
+                                    .border(1.dp, SightlineColors.Hairline, RoundedCornerShape(12.dp))
+                                    .pressScaleClickable {
+                                        cubeExporter.launch("Sightline_${recipe.look.id}.cube")
+                                    }
+                                    .padding(8.dp),
+                                verticalArrangement = Arrangement.Center,
+                                horizontalAlignment = Alignment.CenterHorizontally
+                            ) {
+                                Icon(
+                                    imageVector = SightlineIcons.ExportUp,
+                                    contentDescription = "Export .cube LUT",
+                                    tint = SightlineColors.Ivory,
+                                    modifier = Modifier.size(20.dp)
+                                )
+                                Spacer(modifier = Modifier.height(6.dp))
+                                Text(
+                                    text = ".CUBE",
+                                    style = SightlineTypography.monoMeta(10.sp, SightlineColors.Ivory, FontWeight.Bold)
+                                )
+                                Text(
+                                    text = "Export",
+                                    fontSize = 10.sp,
+                                    color = SightlineColors.WarmStone
+                                )
+                            }
                         }
                         Spacer(modifier = Modifier.height(12.dp))
                         PrecisionDialSlider(
@@ -677,6 +840,83 @@ fun LabEditorScreen(
                         PrecisionDialSlider("Saturation", adj.saturation, -1f..1f, defaultValue = 0f) {
                             pushEdit(recipe.copy(adjustments = adj.copy(saturation = it)))
                         }
+                        PrecisionDialSlider("Fade", adj.fade, 0f..1f, defaultValue = 0f, formatValue = { "${(it * 100).roundToInt()}%" }) {
+                            pushEdit(recipe.copy(adjustments = adj.copy(fade = it)))
+                        }
+                        PrecisionDialSlider("Sharpen", adj.sharpen, 0f..1f, defaultValue = 0f, formatValue = { "${(it * 100).roundToInt()}%" }) {
+                            pushEdit(recipe.copy(adjustments = adj.copy(sharpen = it)))
+                        }
+
+                        Spacer(modifier = Modifier.height(8.dp))
+                        Text("3-WAY COLOR GRADING", style = SightlineTypography.labelCaps(10.sp))
+                        Spacer(modifier = Modifier.height(4.dp))
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.spacedBy(6.dp)
+                        ) {
+                            listOf("Shadows", "Midtones", "Highlights").forEachIndexed { idx, label ->
+                                val sel = idx == selectedGradeZone
+                                Box(
+                                    modifier = Modifier
+                                        .weight(1f)
+                                        .clip(RoundedCornerShape(10.dp))
+                                        .background(if (sel) SightlineColors.FilmAmber else SightlineColors.SurfaceLow)
+                                        .border(1.dp, if (sel) SightlineColors.FilmAmber else SightlineColors.Hairline, RoundedCornerShape(10.dp))
+                                        .pressScaleClickable { selectedGradeZone = idx }
+                                        .padding(vertical = 6.dp),
+                                    contentAlignment = Alignment.Center
+                                ) {
+                                    Text(
+                                        text = label,
+                                        fontSize = 11.sp,
+                                        fontWeight = FontWeight.SemiBold,
+                                        color = if (sel) SightlineColors.Obsidian else SightlineColors.Ivory
+                                    )
+                                }
+                            }
+                        }
+                        val activeWheel = when (selectedGradeZone) {
+                            0 -> adj.shadowGrade
+                            1 -> adj.midtoneGrade
+                            else -> adj.highlightGrade
+                        }
+                        fun updateWheel(next: ColorGradeWheel) {
+                            val nextAdj = when (selectedGradeZone) {
+                                0 -> adj.copy(shadowGrade = next)
+                                1 -> adj.copy(midtoneGrade = next)
+                                else -> adj.copy(highlightGrade = next)
+                            }
+                            pushEdit(recipe.copy(adjustments = nextAdj))
+                        }
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(vertical = 6.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(12.dp)
+                        ) {
+                            ColorGradingWheelCanvas(
+                                wheel = activeWheel,
+                                onWheelChange = { updateWheel(it) }
+                            )
+                            Column(
+                                modifier = Modifier.weight(1f),
+                                verticalArrangement = Arrangement.spacedBy(4.dp)
+                            ) {
+                                PrecisionDialSlider(
+                                    label = "Luminance",
+                                    value = activeWheel.lum,
+                                    range = -0.5f..0.5f,
+                                    defaultValue = 0f
+                                ) { updateWheel(activeWheel.copy(lum = it)) }
+                                PrecisionDialSlider(
+                                    label = "Balance",
+                                    value = adj.gradeBalance,
+                                    range = -1f..1f,
+                                    defaultValue = 0f
+                                ) { pushEdit(recipe.copy(adjustments = adj.copy(gradeBalance = it))) }
+                            }
+                        }
 
                         Spacer(modifier = Modifier.height(6.dp))
                         Text("HSL COLOR MIXER", style = SightlineTypography.labelCaps(10.sp))
@@ -725,6 +965,27 @@ fun LabEditorScreen(
                         PrecisionDialSlider("Hue", bandAdj.hueShift, -1f..1f) { updateBand(bandAdj.copy(hueShift = it)) }
                         PrecisionDialSlider("Sat", bandAdj.satDelta, -1f..1f) { updateBand(bandAdj.copy(satDelta = it)) }
                         PrecisionDialSlider("Lum", bandAdj.lumDelta, -1f..1f) { updateBand(bandAdj.copy(lumDelta = it)) }
+
+                        Spacer(modifier = Modifier.height(8.dp))
+                        Text("CAMERA CALIBRATION", style = SightlineTypography.labelCaps(10.sp))
+                        PrecisionDialSlider("Red Primary Hue", adj.calRedHue, -1f..1f, defaultValue = 0f) {
+                            pushEdit(recipe.copy(adjustments = adj.copy(calRedHue = it)))
+                        }
+                        PrecisionDialSlider("Red Primary Sat", adj.calRedSat, -1f..1f, defaultValue = 0f) {
+                            pushEdit(recipe.copy(adjustments = adj.copy(calRedSat = it)))
+                        }
+                        PrecisionDialSlider("Green Primary Hue", adj.calGreenHue, -1f..1f, defaultValue = 0f) {
+                            pushEdit(recipe.copy(adjustments = adj.copy(calGreenHue = it)))
+                        }
+                        PrecisionDialSlider("Green Primary Sat", adj.calGreenSat, -1f..1f, defaultValue = 0f) {
+                            pushEdit(recipe.copy(adjustments = adj.copy(calGreenSat = it)))
+                        }
+                        PrecisionDialSlider("Blue Primary Hue", adj.calBlueHue, -1f..1f, defaultValue = 0f) {
+                            pushEdit(recipe.copy(adjustments = adj.copy(calBlueHue = it)))
+                        }
+                        PrecisionDialSlider("Blue Primary Sat", adj.calBlueSat, -1f..1f, defaultValue = 0f) {
+                            pushEdit(recipe.copy(adjustments = adj.copy(calBlueSat = it)))
+                        }
                     }
                 }
                 LabTab.CURVES -> {
@@ -743,6 +1004,33 @@ fun LabEditorScreen(
                             .verticalScroll(rememberScrollState()),
                         verticalArrangement = Arrangement.spacedBy(4.dp)
                     ) {
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(bottom = 4.dp),
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Text(
+                                text = "OPTICAL & EMULSION FX",
+                                style = SightlineTypography.labelCaps(10.sp)
+                            )
+                            Box(
+                                modifier = Modifier
+                                    .clip(RoundedCornerShape(50))
+                                    .background(SightlineColors.SurfaceMid)
+                                    .border(1.dp, SightlineColors.Hairline, RoundedCornerShape(50))
+                                    .pressScaleClickable {
+                                        pushEdit(recipe.copy(seed = Random.nextInt(1, 9999)))
+                                    }
+                                    .padding(horizontal = 10.dp, vertical = 4.dp)
+                            ) {
+                                Text(
+                                    text = "Randomize Seed #${recipe.seed % 1000}",
+                                    style = SightlineTypography.monoMeta(9.5.sp, SightlineColors.FilmAmber, FontWeight.SemiBold)
+                                )
+                            }
+                        }
                         PrecisionDialSlider("Film Grain", adj.grain, 0f..1f, formatValue = { "${(it * 100).roundToInt()}%" }) {
                             pushEdit(recipe.copy(adjustments = adj.copy(grain = it)))
                         }
@@ -752,17 +1040,30 @@ fun LabEditorScreen(
                         PrecisionDialSlider("Halation", adj.halation, 0f..1f, formatValue = { "${(it * 100).roundToInt()}%" }) {
                             pushEdit(recipe.copy(adjustments = adj.copy(halation = it)))
                         }
+                        PrecisionDialSlider("Halation Radius", adj.halationRadius, 0f..1f, defaultValue = 0.5f, formatValue = { "${(it * 100).roundToInt()}%" }) {
+                            pushEdit(recipe.copy(adjustments = adj.copy(halationRadius = it)))
+                        }
                         PrecisionDialSlider("Bloom", adj.bloom, 0f..1f, formatValue = { "${(it * 100).roundToInt()}%" }) {
                             pushEdit(recipe.copy(adjustments = adj.copy(bloom = it)))
                         }
-                        PrecisionDialSlider("Light Leak", adj.lightLeak, 0f..1f, formatValue = { "${(it * 100).roundToInt()}%" }) {
+                        PrecisionDialSlider("Light Leak (Drag Photo)", adj.lightLeak, 0f..1f, formatValue = { "${(it * 100).roundToInt()}%" }) {
                             pushEdit(recipe.copy(adjustments = adj.copy(lightLeak = it)))
+                        }
+                        if (adj.lightLeak > 0.01f) {
+                            PrecisionDialSlider("Leak Warmth", adj.leakWarmth, 0f..1f, defaultValue = 0.5f, formatValue = { "${(it * 100).roundToInt()}%" }) {
+                                pushEdit(recipe.copy(adjustments = adj.copy(leakWarmth = it)))
+                            }
                         }
                         PrecisionDialSlider("Dust & Scratches", adj.dustScratches, 0f..1f, formatValue = { "${(it * 100).roundToInt()}%" }) {
                             pushEdit(recipe.copy(adjustments = adj.copy(dustScratches = it)))
                         }
                         PrecisionDialSlider("Motion Blur", adj.motionBlur, 0f..1f, formatValue = { "${(it * 100).roundToInt()}%" }) {
                             pushEdit(recipe.copy(adjustments = adj.copy(motionBlur = it)))
+                        }
+                        if (adj.motionBlur > 0.01f) {
+                            PrecisionDialSlider("Motion Angle", adj.motionAngleDeg, 0f..180f, defaultValue = 16f, formatValue = { "${it.roundToInt()}°" }) {
+                                pushEdit(recipe.copy(adjustments = adj.copy(motionAngleDeg = it)))
+                            }
                         }
                         PrecisionDialSlider("Aberration", adj.aberration, 0f..1f, formatValue = { "${(it * 100).roundToInt()}%" }) {
                             pushEdit(recipe.copy(adjustments = adj.copy(aberration = it)))
@@ -773,7 +1074,12 @@ fun LabEditorScreen(
                     }
                 }
                 LabTab.BORDERS -> {
-                    Column(modifier = Modifier.fillMaxSize()) {
+                    Column(
+                        modifier = Modifier
+                            .fillMaxSize()
+                            .verticalScroll(rememberScrollState()),
+                        verticalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
                         Row(
                             modifier = Modifier
                                 .fillMaxWidth()
@@ -789,7 +1095,79 @@ fun LabEditorScreen(
                                 )
                             }
                         }
-                        Spacer(modifier = Modifier.height(14.dp))
+                        PrecisionDialSlider(
+                            label = "Border Thickness",
+                            value = recipe.borderSize,
+                            range = 0.4f..1.8f,
+                            defaultValue = 1.0f,
+                            formatValue = { "${(it * 100).roundToInt()}%" }
+                        ) { v ->
+                            pushEdit(recipe.copy(borderSize = v))
+                        }
+                        Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                            Text("PRINT CAPTION & TYPOGRAPHY", style = SightlineTypography.labelCaps(9.5.sp))
+                            Box(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .clip(RoundedCornerShape(10.dp))
+                                    .background(SightlineColors.SurfaceLow)
+                                    .border(1.dp, SightlineColors.Hairline, RoundedCornerShape(10.dp))
+                                    .padding(horizontal = 12.dp, vertical = 9.dp)
+                            ) {
+                                if (recipe.captionText.isEmpty()) {
+                                    Text(
+                                        text = "Add editorial caption (e.g. Cairo · 35mm)",
+                                        fontSize = 12.sp,
+                                        color = SightlineColors.WarmStone.copy(alpha = 0.7f)
+                                    )
+                                }
+                                BasicTextField(
+                                    value = recipe.captionText,
+                                    onValueChange = { txt ->
+                                        if (txt.length <= 48) {
+                                            recipe = recipe.copy(captionText = txt)
+                                        }
+                                    },
+                                    singleLine = true,
+                                    textStyle = TextStyle(
+                                        color = SightlineColors.Ivory,
+                                        fontSize = 12.5.sp,
+                                        fontWeight = FontWeight.Medium
+                                    ),
+                                    cursorBrush = SolidColor(SightlineColors.FilmAmber),
+                                    modifier = Modifier.fillMaxWidth()
+                                )
+                            }
+                            Row(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .horizontalScroll(rememberScrollState()),
+                                horizontalArrangement = Arrangement.spacedBy(6.dp)
+                            ) {
+                                CaptionFont.entries.forEach { font ->
+                                    val sel = recipe.captionFont == font
+                                    Box(
+                                        modifier = Modifier
+                                            .clip(RoundedCornerShape(10.dp))
+                                            .background(if (sel) SightlineColors.FilmAmber else SightlineColors.SurfaceLow)
+                                            .border(
+                                                1.dp,
+                                                if (sel) SightlineColors.FilmAmber else SightlineColors.Hairline,
+                                                RoundedCornerShape(10.dp)
+                                            )
+                                            .pressScaleClickable { pushEdit(recipe.copy(captionFont = font)) }
+                                            .padding(horizontal = 10.dp, vertical = 5.dp)
+                                    ) {
+                                        Text(
+                                            text = font.label,
+                                            fontSize = 10.5.sp,
+                                            fontWeight = if (sel) FontWeight.SemiBold else FontWeight.Medium,
+                                            color = if (sel) SightlineColors.Obsidian else SightlineColors.Ivory
+                                        )
+                                    }
+                                }
+                            }
+                        }
                         Row(
                             modifier = Modifier
                                 .fillMaxWidth()
@@ -800,17 +1178,21 @@ fun LabEditorScreen(
                             horizontalArrangement = Arrangement.SpaceBetween,
                             verticalAlignment = Alignment.CenterVertically
                         ) {
-                            Column {
+                            Column(modifier = Modifier.weight(1f).padding(end = 10.dp)) {
                                 Text("EXIF METADATA", style = SightlineTypography.labelCaps(9.5.sp))
                                 Spacer(modifier = Modifier.height(2.dp))
                                 Text(
                                     text = "${exifSummary.formatCameraLine()} · ${exifSummary.formatSpecsLine()}",
-                                    style = SightlineTypography.monoMeta(11.sp, SightlineColors.Ivory)
+                                    style = SightlineTypography.monoMeta(11.sp, SightlineColors.Ivory),
+                                    maxLines = 2,
+                                    overflow = TextOverflow.Ellipsis
                                 )
                             }
                             Text(
                                 text = exifSummary.formatRetroDate(),
-                                style = SightlineTypography.monoMeta(10.5.sp, Color(0xFFFF7A1A), FontWeight.Bold)
+                                style = SightlineTypography.monoMeta(10.5.sp, Color(0xFFFF7A1A), FontWeight.Bold),
+                                maxLines = 1,
+                                softWrap = false
                             )
                         }
                     }
@@ -1011,4 +1393,84 @@ private fun hslChipColor(band: HslBand): Color = when (band) {
     HslBand.BLUE -> Color(0xFF60A5FA)
     HslBand.PURPLE -> Color(0xFFA78BFA)
     HslBand.MAGENTA -> Color(0xFFF472B6)
+}
+
+@Composable
+private fun ColorGradingWheelCanvas(
+    wheel: ColorGradeWheel,
+    onWheelChange: (ColorGradeWheel) -> Unit
+) {
+    val wheelSize = 108.dp
+    Canvas(
+        modifier = Modifier
+            .size(wheelSize)
+            .clip(CircleShape)
+            .pointerInput(wheel) {
+                detectTapGestures(
+                    onDoubleTap = { onWheelChange(wheel.copy(hueDeg = 0f, sat = 0f)) }
+                )
+            }
+            .pointerInput(wheel) {
+                detectDragGestures { change, _ ->
+                    change.consume()
+                    val cx = size.width * 0.5f
+                    val cy = size.height * 0.5f
+                    val r = (minOf(size.width, size.height) * 0.46f).coerceAtLeast(1f)
+                    val dx = change.position.x - cx
+                    val dy = change.position.y - cy
+                    val dist = hypot(dx.toDouble(), dy.toDouble()).toFloat()
+                    val sat = (dist / r).coerceIn(0f, 1f)
+                    val deg = ((atan2(dy.toDouble(), dx.toDouble()) * 180.0 / PI).toFloat() + 360f) % 360f
+                    onWheelChange(wheel.copy(hueDeg = deg, sat = sat))
+                }
+            }
+    ) {
+        val cx = size.width * 0.5f
+        val cy = size.height * 0.5f
+        val radius = minOf(size.width, size.height) * 0.48f
+
+        // Chromatic sweep ring + soft neutral core
+        drawCircle(
+            brush = Brush.sweepGradient(
+                listOf(
+                    Color(0xFFE55B5B),
+                    Color(0xFFE8A838),
+                    Color(0xFFE6DC50),
+                    Color(0xFF4ADE80),
+                    Color(0xFF38BDF8),
+                    Color(0xFF60A5FA),
+                    Color(0xFFC084FC),
+                    Color(0xFFE55B5B)
+                ),
+                center = Offset(cx, cy)
+            ),
+            radius = radius,
+            center = Offset(cx, cy)
+        )
+        drawCircle(
+            brush = Brush.radialGradient(
+                colors = listOf(Color(0xFF1A1917), Color(0xCC1A1917), Color.Transparent),
+                center = Offset(cx, cy),
+                radius = radius
+            ),
+            radius = radius,
+            center = Offset(cx, cy)
+        )
+        drawCircle(
+            color = Color(0x44FFFFFF),
+            radius = radius,
+            center = Offset(cx, cy),
+            style = Stroke(width = 1.dp.toPx())
+        )
+        // Center crosshair
+        drawCircle(Color(0x66FFFFFF), radius = 2.dp.toPx(), center = Offset(cx, cy))
+
+        // Active grade puck
+        val rad = Math.toRadians(wheel.hueDeg.toDouble())
+        val px = cx + (cos(rad) * wheel.sat.coerceIn(0f, 1f) * radius * 0.92f).toFloat()
+        val py = cy + (sin(rad) * wheel.sat.coerceIn(0f, 1f) * radius * 0.92f).toFloat()
+        drawLine(Color(0xAAFFFFFF), Offset(cx, cy), Offset(px, py), strokeWidth = 1.2.dp.toPx())
+        drawCircle(Color(0xFF090908), radius = 7.dp.toPx(), center = Offset(px, py))
+        drawCircle(Color(0xFFFFD60A), radius = 5.5.dp.toPx(), center = Offset(px, py), style = Stroke(2.dp.toPx()))
+    }
 }

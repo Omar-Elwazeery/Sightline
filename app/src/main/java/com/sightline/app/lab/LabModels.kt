@@ -165,6 +165,19 @@ data class LabAdjustments(
     val motionBlur: Float = 0f,       // 0..1
     val aberration: Float = 0f,       // 0..1
     val vignette: Float = 0f,         // 0..1
+    val fade: Float = 0f,             // 0..1 matte print lift
+    val sharpen: Float = 0f,          // 0..1 unsharp mask
+    val calRedHue: Float = 0f,        // -1..+1
+    val calRedSat: Float = 0f,        // -1..+1
+    val calGreenHue: Float = 0f,      // -1..+1
+    val calGreenSat: Float = 0f,      // -1..+1
+    val calBlueHue: Float = 0f,       // -1..+1
+    val calBlueSat: Float = 0f,       // -1..+1
+    val halationRadius: Float = 0.5f, // 0..1
+    val motionAngleDeg: Float = 16f,  // 0..180 deg
+    val leakX: Float = 0.12f,         // 0..1
+    val leakY: Float = 0.45f,         // 0..1
+    val leakWarmth: Float = 0.5f,     // 0..1
     val curves: ToneCurves = ToneCurves(),
     val hsl: List<HslBandAdjust> = List(8) { HslBandAdjust() },
     val shadowGrade: ColorGradeWheel = ColorGradeWheel(),
@@ -172,6 +185,19 @@ data class LabAdjustments(
     val highlightGrade: ColorGradeWheel = ColorGradeWheel(),
     val gradeBalance: Float = 0f      // -1..+1
 )
+
+enum class CaptionFont(val id: String, val label: String) {
+    NONE("none", "Default"),
+    SERIF_CLASSIC("serif_classic", "Classic Serif"),
+    EDITORIAL_ITALIC("editorial_italic", "Editorial"),
+    TYPEWRITER_MONO("typewriter_mono", "Typewriter"),
+    MINIMAL_SANS("minimal_sans", "Minimal Sans"),
+    HANDWRITTEN_SCRIPT("handwritten_script", "Script");
+
+    companion object {
+        fun fromId(id: String?): CaptionFont = entries.firstOrNull { it.id == id } ?: NONE
+    }
+}
 
 enum class BorderStyle(val id: String, val label: String) {
     NONE("none", "None"),
@@ -198,6 +224,9 @@ data class PhotoRecipe(
     val customLutPath: String? = null,
     val adjustments: LabAdjustments = LabAdjustments(),
     val border: BorderStyle = BorderStyle.NONE,
+    val borderSize: Float = 1.0f,
+    val captionText: String = "",
+    val captionFont: CaptionFont = CaptionFont.NONE,
     val seed: Int = 1337,
     val beforeFramePath: String? = null
 )

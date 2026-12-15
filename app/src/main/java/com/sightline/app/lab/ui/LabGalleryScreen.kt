@@ -1,6 +1,7 @@
 package com.sightline.app.lab.ui
 
 import android.graphics.Bitmap
+import android.graphics.BitmapFactory
 import android.net.Uri
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.PickVisualMediaRequest
@@ -60,6 +61,7 @@ import com.sightline.app.ui.theme.SightlineTypography
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import java.io.File
+import java.io.FileOutputStream
 import java.text.DateFormat
 import java.util.Date
 
@@ -168,7 +170,7 @@ fun LabGalleryScreen(
                             style = SightlineTypography.sectionSerif(19.sp)
                         )
                         Text(
-                            text = "Import a photo or share directly from your Xiaomi / GCam gallery to develop non-destructively offline.",
+                            text = "Import a photo or share directly from your camera or gallery to develop non-destructively offline.",
                             fontSize = 13.sp,
                             color = SightlineColors.WarmStone,
                             lineHeight = 18.sp
@@ -227,11 +229,22 @@ private fun ContactSheetTile(
     onDelete: () -> Unit
 ) {
     val context = LocalContext.current
-    var thumb by remember(recipe.id, recipe.look, recipe.customLutPath) { mutableStateOf<ImageBitmap?>(null) }
+    val stateHash = remember(recipe) {
+        (recipe.sourceUri.hashCode() * 31 + recipe.look.id.hashCode() * 17 +
+            (recipe.customLutPath?.hashCode() ?: 0) * 13 + recipe.adjustments.hashCode()).toUInt().toString(16)
+    }
+    var thumb by remember(recipe.id, stateHash) { mutableStateOf<ImageBitmap?>(null) }
 
-    LaunchedEffect(recipe.id, recipe.sourceUri, recipe.look, recipe.customLutPath, recipe.adjustments.exposure, recipe.adjustments.contrast) {
+    LaunchedEffect(recipe.id, stateHash) {
         thumb = withContext(Dispatchers.IO) {
             runCatching {
+                val thumbsDir = File(context.cacheDir, "thumbs").apply { mkdirs() }
+                val cacheFile = File(thumbsDir, "thumb_${recipe.id}_$stateHash.jpg")
+                if (cacheFile.exists()) {
+                    BitmapFactory.decodeFile(cacheFile.absolutePath)?.let { cached ->
+                        return@runCatching cached.asImageBitmap()
+                    }
+                }
                 val uri = Uri.parse(recipe.sourceUri)
                 val decoded = ExifPreserver.decodeUprightBitmap(context, uri, maxEdge = 340)
                     ?: return@runCatching null
@@ -244,6 +257,13 @@ private fun ContactSheetTile(
                 }
                 val graded: Bitmap = CpuLabFallback.render(decoded, recipe, lut)
                 if (graded !== decoded) decoded.recycle()
+                runCatching {
+                    thumbsDir.listFiles { f -> f.name.startsWith("thumb_${recipe.id}_") && f.name != cacheFile.name }
+                        ?.forEach { it.delete() }
+                    FileOutputStream(cacheFile).use { out ->
+                        graded.compress(Bitmap.CompressFormat.JPEG, 85, out)
+                    }
+                }
                 graded.asImageBitmap()
             }.getOrNull()
         }

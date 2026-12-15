@@ -5,7 +5,7 @@ in vec2 vTexCoord;
 out vec4 fragColor;
 
 uniform sampler2D uSource;
-uniform sampler2D uCurves;      // 1024x4 RGBA packed (R=rgb, G=r, B=g, A=b) or 4 rows
+uniform sampler2D uCurves;      // 1024x1 RGBA packed (R=rgb, G=r, B=g, A=b)
 uniform highp sampler3D uLut;
 
 uniform float uLookIntensity;
@@ -18,6 +18,9 @@ uniform float uBlacks;        // -1..+1
 uniform vec2 uWbTempTint;     // x=temp, y=tint
 uniform float uVibrance;
 uniform float uSaturation;
+uniform float uFade;          // 0..1 matte print lift
+uniform vec3 uCalHue;         // R, G, B primary hue shifts (-1..+1)
+uniform vec3 uCalSat;         // R, G, B primary sat deltas (-1..+1)
 uniform vec4 uHslH[2];        // 8 bands packed into two vec4
 uniform vec4 uHslS[2];
 uniform vec4 uHslL[2];
@@ -77,7 +80,7 @@ void main() {
     vec4 src = texture(uSource, vTexCoord);
     vec3 lin = vec3(srgbToLin(src.r), srgbToLin(src.g), srgbToLin(src.b));
 
-    // 1. Exposure & White Balance in linear space
+    // 1. Exposure, White Balance & White-Preserving Primary Calibration in linear space
     lin *= pow(2.0, uExposure);
     vec3 wbGain = vec3(
         1.0 + uWbTempTint.x * 0.18 + uWbTempTint.y * 0.06,
@@ -86,9 +89,19 @@ void main() {
     );
     lin = max(lin * wbGain, vec3(0.0));
 
+    vec3 h = uCalHue * 0.22;
+    vec3 s = uCalSat * 0.18;
+    vec3 rowR = vec3(1.0 + s.r, -h.r * 0.5 - s.r * 0.5, h.b * 0.5 - s.r * 0.5);
+    vec3 rowG = vec3(h.r * 0.5 - s.g * 0.5, 1.0 + s.g, -h.b * 0.5 - s.g * 0.5);
+    vec3 rowB = vec3(-h.r * 0.5 - s.b * 0.5, h.g * 0.5 - s.b * 0.5, 1.0 + s.b);
+    rowR /= max(0.1, rowR.x + rowR.y + rowR.z);
+    rowG /= max(0.1, rowG.x + rowG.y + rowG.z);
+    rowB /= max(0.1, rowB.x + rowB.y + rowB.z);
+    lin = max(vec3(dot(rowR, lin), dot(rowG, lin), dot(rowB, lin)), vec3(0.0));
+
     vec3 rgb = clamp(vec3(linToSrgb(lin.r), linToSrgb(lin.g), linToSrgb(lin.b)), 0.0, 1.0);
 
-    // 2. Shadows, Highlights, Whites, Blacks & Contrast
+    // 2. Shadows, Highlights, Whites, Blacks, Contrast & Matte Print Fade
     float luma = dot(rgb, vec3(0.2126, 0.7152, 0.0722));
     float shadowMask = pow(1.0 - luma, 2.0);
     float highMask = pow(luma, 2.0);
@@ -100,6 +113,10 @@ void main() {
 
     float k = 1.0 + uContrast * 0.55;
     rgb = clamp((rgb - 0.5) * k + 0.5, 0.0, 1.0);
+
+    if (uFade > 0.001) {
+        rgb = clamp(rgb * (1.0 - uFade * 0.22) + vec3(uFade * 0.14), 0.0, 1.0);
+    }
 
     // 3. 4-Channel 1024-sample Tone Curves
     rgb.r = texture(uCurves, vec2(rgb.r, 0.5)).r;
@@ -154,7 +171,7 @@ void main() {
     rgb += (uGradeShadow.a * wS + uGradeMid.a * wM + uGradeHigh.a * wH) * 0.2;
     rgb = clamp(rgb, 0.0, 1.0);
 
-    // 7. Hardware trilinear 3D LUT lookup
+    // 7. Hardware trilinear 3D Oklab LUT lookup
     if (uLookIntensity > 0.001) {
         vec3 lutColor = texture(uLut, rgb * (32.0 / 33.0) + (0.5 / 33.0)).rgb;
         rgb = mix(rgb, lutColor, clamp(uLookIntensity, 0.0, 1.0));

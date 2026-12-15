@@ -8,8 +8,8 @@ import com.sightline.app.domain.CompositionRule
 import com.sightline.app.domain.ManualFrameTarget
 import com.sightline.app.domain.NormPoint
 import com.sightline.app.domain.OverlayState
-import com.sightline.app.domain.PhotoAssignments
 import com.sightline.app.domain.PoseMatchResult
+import com.sightline.app.domain.PoseTransform
 import com.sightline.app.domain.ViewfinderBounds
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
@@ -65,7 +65,7 @@ object OverlayStateHolder {
                     pendingPinPoint = null,
                     poseResult = null,
                     coaching = CoachingInstruction(
-                        headline = "Tap Start Coach",
+                        headline = "Optical · Level",
                         modeTag = it.coachMode.label
                     )
                 )
@@ -92,6 +92,7 @@ object OverlayStateHolder {
             it.copy(
                 coachMode = mode,
                 activeRule = defaultRule,
+                userLockedRule = false,
                 activePoseId = nextPoseId,
                 poseResult = if (mode == CoachMode.POSE) it.poseResult else null,
                 coaching = it.coaching.copy(modeTag = mode.label)
@@ -99,9 +100,52 @@ object OverlayStateHolder {
         }
     }
 
+    fun cycleCompositionRule() {
+        _state.update { current ->
+            val rules = CompositionRule.entries
+            if (!current.showGuideLines) {
+                current.copy(
+                    showGuideLines = true,
+                    activeRule = CompositionRule.RULE_OF_THIRDS,
+                    userLockedRule = true
+                )
+            } else {
+                val idx = rules.indexOf(current.activeRule)
+                if (idx == rules.lastIndex) {
+                    current.copy(
+                        showGuideLines = false,
+                        userLockedRule = true
+                    )
+                } else {
+                    current.copy(
+                        showGuideLines = true,
+                        activeRule = rules[(idx + 1) % rules.size],
+                        userLockedRule = true
+                    )
+                }
+            }
+        }
+    }
+
+    fun updateDeviceSteady(steady: Boolean) {
+        _state.update { current ->
+            if (current.isDeviceSteady == steady) current else current.copy(isDeviceSteady = steady)
+        }
+    }
+
     fun setShowGuideLines(show: Boolean) {
         prefs?.saveShowGuideLines(show)
         _state.update { it.copy(showGuideLines = show) }
+    }
+
+    fun setGhostMode(enabled: Boolean) {
+        prefs?.saveGhostMode(enabled)
+        _state.update { it.copy(ghostMode = enabled) }
+    }
+
+    fun setShowXPanMatte(enabled: Boolean) {
+        prefs?.saveShowXPanMatte(enabled)
+        _state.update { it.copy(showXPanMatte = enabled) }
     }
 
     fun setViewfinderBounds(bounds: ViewfinderBounds, persist: Boolean = true) {
@@ -183,7 +227,16 @@ object OverlayStateHolder {
 
     fun setActivePose(poseId: String?) {
         prefs?.saveActivePoseId(poseId)
-        _state.update { it.copy(activePoseId = poseId, poseResult = null) }
+        _state.update { it.copy(activePoseId = poseId, poseResult = null, poseTransform = PoseTransform()) }
+    }
+
+    fun setPoseTransform(transform: PoseTransform) {
+        val clamped = PoseTransform(
+            offsetX = transform.offsetX.coerceIn(-0.38f, 0.38f),
+            offsetY = transform.offsetY.coerceIn(-0.38f, 0.38f),
+            scale = transform.scale.coerceIn(0.55f, 1.65f)
+        )
+        _state.update { it.copy(poseTransform = clamped) }
     }
 
     fun cyclePoseTemplate() {
@@ -195,27 +248,6 @@ object OverlayStateHolder {
         val clamped = opacity.coerceIn(0.2f, 0.85f)
         prefs?.savePoseOpacity(clamped)
         _state.update { it.copy(poseOpacity = clamped) }
-    }
-
-    fun selectAssignment(assignmentId: String?) {
-        val assignment = PhotoAssignments.byId(assignmentId)
-        _state.update { current ->
-            val nextMode = assignment?.recommendedMode ?: current.coachMode
-            current.copy(
-                activeAssignmentId = assignmentId,
-                coachMode = nextMode,
-                coaching = current.coaching.copy(modeTag = nextMode.label)
-            )
-        }
-    }
-
-    fun markAssignmentCompleted(assignmentId: String) {
-        _state.update { current ->
-            if (assignmentId in current.completedAssignmentIds) return@update current
-            val updated = current.completedAssignmentIds + assignmentId
-            prefs?.saveCompletedAssignments(updated)
-            current.copy(completedAssignmentIds = updated)
-        }
     }
 
     fun setBeforeScanPath(path: String?) {
@@ -271,7 +303,7 @@ object OverlayStateHolder {
                     )
                     else -> CoachingInstruction(
                         status = CoachStatus.SEARCHING,
-                        headline = "Tap Start Coach",
+                        headline = "Optical · Level",
                         modeTag = current.coachMode.label
                     )
                 }
@@ -314,7 +346,7 @@ object OverlayStateHolder {
                     poseResult = null,
                     coaching = CoachingInstruction(
                         status = CoachStatus.SEARCHING,
-                        headline = "Tap Start Coach",
+                        headline = "Optical · Level",
                         modeTag = current.coachMode.label
                     )
                 )
@@ -327,8 +359,7 @@ object OverlayStateHolder {
         vanishingX: Float,
         vanishingY: Float,
         autoDetectedBounds: ViewfinderBounds?,
-        poseResult: PoseMatchResult? = null,
-        assignmentCompletedId: String? = null
+        poseResult: PoseMatchResult? = null
     ) {
         _state.update { current ->
             if (!current.aiSuggestEnabled) return@update current
@@ -339,22 +370,13 @@ object OverlayStateHolder {
                 current.viewfinderBounds
             }
 
-            val updatedCompleted = if (assignmentCompletedId != null && assignmentCompletedId !in current.completedAssignmentIds) {
-                val next = current.completedAssignmentIds + assignmentCompletedId
-                prefs?.saveCompletedAssignments(next)
-                next
-            } else {
-                current.completedAssignmentIds
-            }
-
             current.copy(
-                activeRule = coaching.suggestedRule,
+                activeRule = if (current.userLockedRule) current.activeRule else coaching.suggestedRule,
                 viewfinderBounds = updatedBounds,
                 vanishingPointX = vanishingX.coerceIn(0.15f, 0.85f),
                 vanishingPointY = vanishingY.coerceIn(0.15f, 0.75f),
                 coaching = coaching,
-                poseResult = poseResult,
-                completedAssignmentIds = updatedCompleted
+                poseResult = poseResult
             )
         }
     }

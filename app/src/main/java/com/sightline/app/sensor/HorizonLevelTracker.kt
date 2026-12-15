@@ -8,6 +8,7 @@ import android.hardware.SensorManager
 import kotlin.math.PI
 import kotlin.math.abs
 import kotlin.math.atan2
+import kotlin.math.exp
 import kotlin.math.hypot
 import kotlin.math.roundToInt
 
@@ -31,20 +32,30 @@ class HorizonLevelTracker(
     private var smoothedTilt = 0f
     private var hasSample = false
     private var currentOrientation = 0
+    private var lastTimestampNs = 0L
 
     fun start() {
         if (isListening || sensor == null) return
         hasSample = false
-        isListening = sensorManager.registerListener(this, sensor, SensorManager.SENSOR_DELAY_UI)
+        lastTimestampNs = 0L
+        isListening = sensorManager.registerListener(this, sensor, SensorManager.SENSOR_DELAY_GAME)
     }
 
     fun stop() {
         if (!isListening) return
         sensorManager.unregisterListener(this)
         isListening = false
+        lastTimestampNs = 0L
     }
 
     override fun onSensorChanged(event: SensorEvent) {
+        val dtSec = if (lastTimestampNs == 0L) {
+            0.02f
+        } else {
+            ((event.timestamp - lastTimestampNs) / 1_000_000_000f).coerceIn(0.004f, 0.12f)
+        }
+        lastTimestampNs = event.timestamp
+
         val x = event.values[0]
         val y = event.values[1]
         val z = event.values[2]
@@ -75,7 +86,8 @@ class HorizonLevelTracker(
             hasSample = true
             relativeTilt
         } else {
-            smoothedTilt + 0.22f * (relativeTilt - smoothedTilt)
+            val alpha = (1f - exp(-dtSec / 0.055f)).coerceIn(0.08f, 0.48f)
+            smoothedTilt + alpha * (relativeTilt - smoothedTilt)
         }
 
         val outTilt = if (abs(smoothedTilt) < 0.15f) 0f else smoothedTilt

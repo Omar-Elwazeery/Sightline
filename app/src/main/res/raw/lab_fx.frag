@@ -6,13 +6,18 @@ out vec4 fragColor;
 
 uniform sampler2D uDeveloped;
 uniform vec2 uTexelSize;
+uniform float uSharpen;
 uniform float uGrain;
 uniform float uGrainSize;
 uniform float uHalation;
+uniform float uHalationRadius;
 uniform float uBloom;
 uniform float uLightLeak;
+uniform vec2 uLeakPos;
+uniform float uLeakWarmth;
 uniform float uDustScratches;
 uniform float uMotionBlur;
+uniform float uMotionAngleRad;
 uniform float uAberration;
 uniform float uVignette;
 uniform float uSeed;
@@ -37,9 +42,20 @@ vec3 sampleAberrated(vec2 uv) {
 void main() {
     vec3 rgb = sampleAberrated(vTexCoord);
 
-    // Optional directional cine-shutter motion blur
+    // 1. Luminance-preserving 5-tap unsharp mask (applied before film grain!)
+    if (uSharpen > 0.001) {
+        vec3 n = texture(uDeveloped, clamp(vTexCoord + vec2(0.0, uTexelSize.y), 0.0, 1.0)).rgb;
+        vec3 s = texture(uDeveloped, clamp(vTexCoord - vec2(0.0, uTexelSize.y), 0.0, 1.0)).rgb;
+        vec3 e = texture(uDeveloped, clamp(vTexCoord + vec2(uTexelSize.x, 0.0), 0.0, 1.0)).rgb;
+        vec3 w = texture(uDeveloped, clamp(vTexCoord - vec2(uTexelSize.x, 0.0), 0.0, 1.0)).rgb;
+        vec3 blur = (n + s + e + w) * 0.25;
+        float detail = dot(rgb - blur, vec3(0.2126, 0.7152, 0.0722));
+        rgb = clamp(rgb + vec3(detail * uSharpen * 1.45), 0.0, 1.0);
+    }
+
+    // 2. Directional cine-shutter motion blur along uMotionAngleRad
     if (uMotionBlur > 0.001) {
-        vec2 dir = vec2(0.96, 0.28) * (uMotionBlur * 0.011);
+        vec2 dir = vec2(cos(uMotionAngleRad), sin(uMotionAngleRad)) * (uMotionBlur * 0.013);
         vec3 acc = vec3(0.0);
         for (int i = -3; i <= 3; i++) {
             float t = float(i) / 3.0;
@@ -48,38 +64,43 @@ void main() {
         rgb = acc / 7.0;
     }
 
-    // Highlight Bloom & Red-Orange Halation (9-tap radial gather on bright highlights)
+    // 3. Highlight Bloom & Red-Orange Halation with adjustable radius
     if (uBloom > 0.001 || uHalation > 0.001) {
         vec3 glowAcc = vec3(0.0);
-        float radius = mix(2.5, 7.5, clamp(uHalation + uBloom, 0.0, 1.0));
+        float radius = mix(1.8, 11.0, clamp(uHalationRadius, 0.0, 1.0));
         vec2 offsets[8] = vec2[8](
             vec2(1.0, 0.0), vec2(-1.0, 0.0), vec2(0.0, 1.0), vec2(0.0, -1.0),
             vec2(0.707, 0.707), vec2(-0.707, 0.707), vec2(0.707, -0.707), vec2(-0.707, -0.707)
         );
         for (int i = 0; i < 8; i++) {
-            vec3 s = texture(uDeveloped, clamp(vTexCoord + offsets[i] * uTexelSize * radius, 0.0, 1.0)).rgb;
-            float l = dot(s, vec3(0.2126, 0.7152, 0.0722));
+            vec3 sp = texture(uDeveloped, clamp(vTexCoord + offsets[i] * uTexelSize * radius, 0.0, 1.0)).rgb;
+            float l = dot(sp, vec3(0.2126, 0.7152, 0.0722));
             float mask = smoothstep(0.72, 1.0, l);
-            glowAcc += s * mask;
+            glowAcc += sp * mask;
         }
         glowAcc /= 8.0;
         rgb += glowAcc * (uBloom * 0.48);
         rgb += glowAcc * vec3(1.0, 0.28, 0.08) * (uHalation * 0.65);
     }
 
-    // 35mm Back-door Warm Light Leak (seed-positioned edge flare + screen blend)
+    // 4. Touch-positioned 35mm Back-door Light Leak with Warmth Spectrum
     if (uLightLeak > 0.001) {
-        float flipEdge = step(0.5, fract(uSeed * 0.137));
-        float edgeDist = mix(vTexCoord.x, 1.0 - vTexCoord.x, flipEdge);
-        float yShift = fract(uSeed * 0.293) * 0.5 + 0.25;
-        float core = exp(-edgeDist * 5.2) * exp(-pow((vTexCoord.y - yShift) * 1.7, 2.0));
-        float ribbon = exp(-abs(vTexCoord.x - mix(0.16, 0.84, flipEdge)) * 12.0) * 0.55;
-        vec3 leak = vec3(1.0, 0.34, 0.09) * core + vec3(1.0, 0.62, 0.20) * ribbon;
-        leak = clamp(leak * uLightLeak * 0.92, 0.0, 1.0);
+        vec2 d = vTexCoord - uLeakPos;
+        float dist = length(d * vec2(1.15, 0.85));
+        float core = exp(-dist * 4.4);
+        float ribbon = exp(-abs(d.x) * 11.5) * exp(-abs(d.y) * 1.9) * 0.62;
+        vec3 coolCoral = vec3(1.0, 0.24, 0.36);
+        vec3 classicAmber = vec3(1.0, 0.38, 0.10);
+        vec3 warmGold = vec3(1.0, 0.76, 0.24);
+        vec3 coreTint = uLeakWarmth < 0.5
+            ? mix(coolCoral, classicAmber, uLeakWarmth * 2.0)
+            : mix(classicAmber, warmGold, (uLeakWarmth - 0.5) * 2.0);
+        vec3 ribTint = mix(vec3(1.0, 0.46, 0.22), vec3(1.0, 0.84, 0.36), uLeakWarmth);
+        vec3 leak = clamp((coreTint * core + ribTint * ribbon) * uLightLeak * 0.94, 0.0, 1.0);
         rgb = 1.0 - (1.0 - rgb) * (1.0 - leak);
     }
 
-    // Procedural Film Dust & Emulsion Scratches
+    // 5. Procedural Film Dust & Emulsion Scratches
     if (uDustScratches > 0.001) {
         vec2 px = floor(vTexCoord / max(uTexelSize, vec2(1e-5)));
         float cell = hash12(floor(px * 0.22) + vec2(uSeed * 0.7, uSeed * 1.13));
@@ -92,7 +113,7 @@ void main() {
         rgb = mix(rgb, vec3(0.92, 0.88, 0.80), isScratch * yBand * 0.28 * uDustScratches);
     }
 
-    // Midtone-weighted procedural film grain
+    // 6. Midtone-weighted procedural film grain
     if (uGrain > 0.001) {
         float lum = dot(rgb, vec3(0.2126, 0.7152, 0.0722));
         float midWeight = 4.0 * lum * (1.0 - lum);
@@ -101,7 +122,7 @@ void main() {
         rgb += n * uGrain * 0.14 * (0.35 + 0.65 * midWeight);
     }
 
-    // Diagonal-normalized vignette
+    // 7. Diagonal-normalized vignette
     if (uVignette > 0.001) {
         float dist = length(vTexCoord - vec2(0.5)) / 0.7071;
         float vig = clamp((dist - 0.52) / 0.48, 0.0, 1.0);

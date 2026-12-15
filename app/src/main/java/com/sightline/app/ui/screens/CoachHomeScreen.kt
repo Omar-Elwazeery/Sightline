@@ -57,6 +57,8 @@ import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextAlign
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.core.app.ActivityCompat
@@ -67,7 +69,6 @@ import androidx.lifecycle.compose.LocalLifecycleOwner
 import com.sightline.app.data.OverlayStateHolder
 import com.sightline.app.data.PoseCatalog
 import com.sightline.app.domain.CoachMode
-import com.sightline.app.domain.PhotoAssignments
 import com.sightline.app.service.CompositionOverlayService
 import com.sightline.app.service.MediaProjectionConsentActivity
 import com.sightline.app.ui.components.PrecisionDialSlider
@@ -144,7 +145,16 @@ fun CoachHomeScreen(
         }
     }
 
-    fun startCameraCoach() {
+    fun startOpticalGuides() {
+        if (!Settings.canDrawOverlays(context)) {
+            openOverlayPermissionSettings()
+            return
+        }
+        CompositionOverlayService.start(context)
+        openCameraApp()
+    }
+
+    fun startLiveAiVision() {
         if (!Settings.canDrawOverlays(context)) {
             openOverlayPermissionSettings()
             return
@@ -156,8 +166,6 @@ fun CoachHomeScreen(
             openCameraApp()
         }
     }
-
-    val activeAssignment = PhotoAssignments.byId(state.activeAssignmentId)
 
     Column(
         modifier = modifier
@@ -172,7 +180,12 @@ fun CoachHomeScreen(
             horizontalArrangement = Arrangement.SpaceBetween,
             verticalAlignment = Alignment.CenterVertically
         ) {
-            Column(verticalArrangement = Arrangement.spacedBy(3.dp)) {
+            Column(
+                modifier = Modifier
+                    .weight(1f)
+                    .padding(end = 12.dp),
+                verticalArrangement = Arrangement.spacedBy(3.dp)
+            ) {
                 Row(
                     verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.spacedBy(8.dp)
@@ -184,12 +197,12 @@ fun CoachHomeScreen(
                             .background(SightlineColors.LeicaRed)
                     )
                     Text(
-                        text = "Sightline",
+                        text = "Overlay",
                         style = SightlineTypography.displaySerif(30.sp)
                     )
                 }
                 Text(
-                    text = "Optical overlay coach for your stock camera",
+                    text = "Ghost-mode guides & optional AI over your stock camera",
                     fontSize = 13.sp,
                     color = SightlineColors.WarmStone
                 )
@@ -217,6 +230,8 @@ fun CoachHomeScreen(
                 )
                 Text(
                     text = if (state.isOverlayRunning) "LIVE HUD" else "OFFLINE",
+                    maxLines = 1,
+                    softWrap = false,
                     style = SightlineTypography.monoMeta(
                         size = 10.sp,
                         color = if (state.isOverlayRunning) SightlineColors.LockGreen else SightlineColors.Ivory,
@@ -251,67 +266,111 @@ fun CoachHomeScreen(
                     modifier = Modifier
                         .fillMaxWidth()
                         .padding(horizontal = 6.dp, vertical = 2.dp),
-                    horizontalArrangement = Arrangement.SpaceBetween,
+                    horizontalArrangement = Arrangement.spacedBy(12.dp),
                     verticalAlignment = Alignment.CenterVertically
                 ) {
                     Text(
                         text = "${state.coachMode.label.uppercase()} · 60HZ GYRO",
+                        maxLines = 1,
+                        softWrap = false,
                         style = SightlineTypography.monoMeta(10.5.sp, SightlineColors.FilmAmber)
                     )
                     Text(
                         text = state.coachMode.hint,
                         fontSize = 11.5.sp,
                         color = SightlineColors.WarmStone,
-                        maxLines = 1
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                        textAlign = TextAlign.End,
+                        modifier = Modifier.weight(1f)
                     )
                 }
             }
         }
 
-        // Launch Overlay CTA
-        Row(
-            modifier = Modifier.fillMaxWidth(),
-            horizontalArrangement = Arrangement.spacedBy(10.dp),
-            verticalAlignment = Alignment.CenterVertically
-        ) {
-            Box(
-                modifier = Modifier
-                    .weight(1f)
-                    .height(54.dp)
-                    .clip(RoundedCornerShape(27.dp))
-                    .background(SightlineColors.Ivory)
-                    .pressScaleClickable { startCameraCoach() }
-                    .padding(horizontal = 20.dp),
-                contentAlignment = Alignment.Center
+        // Launch Overlay CTAs: Primary Zero-Dialog Optical Guides + Optional Live AI Vision
+        Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(10.dp),
+                verticalAlignment = Alignment.CenterVertically
             ) {
-                Row(
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(9.dp)
+                Box(
+                    modifier = Modifier
+                        .weight(1f)
+                        .height(54.dp)
+                        .clip(RoundedCornerShape(27.dp))
+                        .background(SightlineColors.Ivory)
+                        .pressScaleClickable { startOpticalGuides() }
+                        .padding(horizontal = 20.dp),
+                    contentAlignment = Alignment.Center
                 ) {
-                    Icon(
-                        imageVector = SightlineIcons.Viewfinder,
-                        contentDescription = null,
-                        tint = SightlineColors.Obsidian,
-                        modifier = Modifier.size(18.dp)
-                    )
-                    Text(
-                        text = if (state.isOverlayRunning) "Open Camera View" else "Launch Camera Coach",
-                        fontSize = 14.5.sp,
-                        fontWeight = FontWeight.SemiBold,
-                        color = SightlineColors.Obsidian
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(9.dp)
+                    ) {
+                        Icon(
+                            imageVector = SightlineIcons.Viewfinder,
+                            contentDescription = null,
+                            tint = SightlineColors.Obsidian,
+                            modifier = Modifier.size(18.dp)
+                        )
+                        Text(
+                            text = if (state.isOverlayRunning) "Open Stock Camera" else "Start Optical Guides",
+                            fontSize = 14.5.sp,
+                            fontWeight = FontWeight.SemiBold,
+                            color = SightlineColors.Obsidian
+                        )
+                    }
+                }
+
+                if (state.isOverlayRunning) {
+                    TactileIconButton(
+                        icon = SightlineIcons.StopSquare,
+                        contentDescription = "Stop Overlay",
+                        containerColor = SightlineColors.SurfaceMid,
+                        activeColor = SightlineColors.LeicaRed,
+                        active = true,
+                        modifier = Modifier.size(54.dp),
+                        onClick = { CompositionOverlayService.stop(context) }
                     )
                 }
             }
 
-            if (state.isOverlayRunning) {
-                TactileIconButton(
-                    icon = SightlineIcons.StopSquare,
-                    contentDescription = "Stop Coach",
-                    containerColor = SightlineColors.SurfaceMid,
-                    activeColor = SightlineColors.LeicaRed,
-                    active = true,
-                    modifier = Modifier.size(54.dp),
-                    onClick = { CompositionOverlayService.stop(context) }
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .clip(RoundedCornerShape(18.dp))
+                    .background(SightlineColors.SurfaceLow)
+                    .border(1.dp, SightlineColors.FilmAmber.copy(alpha = 0.45f), RoundedCornerShape(18.dp))
+                    .pressScaleClickable { startLiveAiVision() }
+                    .padding(horizontal = 16.dp, vertical = 12.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.SpaceBetween
+            ) {
+                Column(
+                    modifier = Modifier
+                        .weight(1f)
+                        .padding(end = 10.dp),
+                    verticalArrangement = Arrangement.spacedBy(2.dp)
+                ) {
+                    Text(
+                        text = if (state.aiSuggestEnabled) "Live AI Vision Active" else "+ Live AI Vision",
+                        fontSize = 13.5.sp,
+                        fontWeight = FontWeight.SemiBold,
+                        color = SightlineColors.FilmAmber
+                    )
+                    Text(
+                        text = "Adds AI Hunt & subject tracking over stock camera (uses screen capture)",
+                        fontSize = 11.sp,
+                        color = SightlineColors.WarmStone
+                    )
+                }
+                Icon(
+                    imageVector = SightlineIcons.Crosshair,
+                    contentDescription = "Start Live AI Vision",
+                    tint = SightlineColors.FilmAmber,
+                    modifier = Modifier.size(18.dp)
                 )
             }
         }
@@ -334,39 +393,10 @@ fun CoachHomeScreen(
 
         // Shooting Modes Strip with crisp vector icons
         Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.SpaceBetween,
-                verticalAlignment = Alignment.CenterVertically
-            ) {
-                Text(
-                    text = "SHOOTING MODE",
-                    style = SightlineTypography.labelCaps()
-                )
-                if (activeAssignment != null) {
-                    Row(
-                        modifier = Modifier
-                            .clip(RoundedCornerShape(50))
-                            .background(SightlineColors.FilmAmber.copy(alpha = 0.16f))
-                            .border(1.dp, SightlineColors.FilmAmber.copy(alpha = 0.4f), RoundedCornerShape(50))
-                            .pressScaleClickable { OverlayStateHolder.selectAssignment(null) }
-                            .padding(horizontal = 9.dp, vertical = 4.dp),
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(4.dp)
-                    ) {
-                        Text(
-                            text = activeAssignment.title,
-                            style = SightlineTypography.monoMeta(10.sp, SightlineColors.FilmAmber)
-                        )
-                        Icon(
-                            imageVector = SightlineIcons.CloseX,
-                            contentDescription = "Clear challenge",
-                            tint = SightlineColors.FilmAmber,
-                            modifier = Modifier.size(11.dp)
-                        )
-                    }
-                }
-            }
+            Text(
+                text = "SHOOTING MODE",
+                style = SightlineTypography.labelCaps()
+            )
 
             Row(
                 modifier = Modifier
@@ -422,6 +452,28 @@ fun CoachHomeScreen(
                 Text(
                     text = "VIEWFINDER INSTRUMENTS",
                     style = SightlineTypography.labelCaps()
+                )
+                DarkroomToggleRow(
+                    title = "Ghost edge pill (clutter-free)",
+                    checked = state.ghostMode,
+                    onCheckedChange = { OverlayStateHolder.setGhostMode(it) }
+                )
+                Box(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .height(1.dp)
+                        .background(SightlineColors.Hairline)
+                )
+                DarkroomToggleRow(
+                    title = "65:24 XPan panoramic matte",
+                    checked = state.showXPanMatte,
+                    onCheckedChange = { OverlayStateHolder.setShowXPanMatte(it) }
+                )
+                Box(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .height(1.dp)
+                        .background(SightlineColors.Hairline)
                 )
                 DarkroomToggleRow(
                     title = "Rule-of-thirds guide lines",

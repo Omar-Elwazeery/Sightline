@@ -24,6 +24,7 @@ class FramingCoachEngine {
 
     private var smoothedSubjectX: Float? = null
     private var smoothedSubjectY: Float? = null
+    private var smoothedBox: NormBox? = null
     private var resolvedAutoMode: CoachMode = CoachMode.OBJECT
     private var pendingAutoMode: CoachMode? = null
     private var pendingAutoCount: Int = 0
@@ -32,6 +33,7 @@ class FramingCoachEngine {
     private var lockedIsFace: Boolean = false
     private var isUserPinned: Boolean = false
     private var missedFrames: Int = 0
+    private var directedMissCount: Int = 0
     private var lockedTargetPoint: NormPoint? = null
     private var lastClearPinNonce: Int = 0
     private var centerOverrideBox: NormalizedBox? = null
@@ -50,9 +52,11 @@ class FramingCoachEngine {
 
     private fun clearTracking() {
         lockedBox = null
+        smoothedBox = null
         lockedIsFace = false
         isUserPinned = false
         missedFrames = 0
+        directedMissCount = 0
         lockedTargetPoint = null
         centerOverrideBox = null
         centerOverrideCount = 0
@@ -139,9 +143,11 @@ class FramingCoachEngine {
         lockedIsFace = rec.styleTag == "Portrait"
         isUserPinned = true
         missedFrames = 0
+        directedMissCount = 0
         lockedTargetPoint = NormPoint(0.5f, 0.5f)
         smoothedSubjectX = rec.subjectPoint.x
         smoothedSubjectY = rec.subjectPoint.y
+        smoothedBox = rec.box
         activeHuntZoom = rec.suggestedZoomRatio
         activeHuntHeadline = rec.headline
     }
@@ -154,12 +160,27 @@ class FramingCoachEngine {
         suggestedZoom: Float?,
         centerHeadline: String?
     ): CoachingInstruction {
-        val tracked = resolveStickyCandidate(
+        val rawTracked = resolveStickyCandidate(
             candidates = emptyList(),
             asFace = lockedIsFace,
             pinnedPatchBox = pinnedPatchBox,
             isPatchTrackerActive = isPatchTrackerActive
         )
+        val tracked = if (rawTracked != null) {
+            directedMissCount = 0
+            rawTracked
+        } else {
+            val prev = lockedBox
+            val insideInterior = prev != null &&
+                prev.centerX in 0.12f..0.88f &&
+                prev.centerY in 0.12f..0.88f
+            if (insideInterior && directedMissCount < 4) {
+                directedMissCount++
+                prev
+            } else {
+                null
+            }
+        }
         if (tracked == null) {
             smoothedSubjectX = null
             smoothedSubjectY = null
@@ -191,7 +212,7 @@ class FramingCoachEngine {
             modeTag = modeTag,
             subjectPoint = NormPoint(sx, sy),
             targetPoint = target,
-            trackedBox = tracked.toNormBox(),
+            trackedBox = smoothBox(tracked),
             isSubjectPinned = true,
             lockProgress = if (status == CoachStatus.LOCKED) 1f else progress,
             suggestedRule = CompositionRule.CENTER_SYMMETRY,
@@ -263,9 +284,11 @@ class FramingCoachEngine {
         }
         isUserPinned = true
         missedFrames = 0
+        directedMissCount = 0
         lockedTargetPoint = null
         smoothedSubjectX = lockedBox!!.centerX
         smoothedSubjectY = lockedBox!!.centerY
+        smoothedBox = lockedBox!!.toNormBox()
     }
 
     private fun resolveStickyCandidate(
@@ -380,9 +403,14 @@ class FramingCoachEngine {
         fun hasLabel(vararg keys: String): Boolean =
             labels.any { (t, c) -> c >= 0.55f && keys.any { t.contains(it) } }
 
+        val hasCenteredSubject = scene.objects.any { box ->
+            val dist = hypot((box.centerX - 0.5f).toDouble(), (box.centerY - 0.5f).toDouble()).toFloat()
+            dist <= 0.24f && box.area in 0.025f..0.46f
+        }
+
         val candidate = when {
             scene.faces.isNotEmpty() -> CoachMode.PORTRAIT
-            scene.objects.isNotEmpty() -> CoachMode.OBJECT
+            hasCenteredSubject -> CoachMode.OBJECT
             geo.bilateralSymmetry >= 0.72f || hasLabel("architecture", "corridor", "hallway", "door", "arch", "symmetry") ->
                 CoachMode.CENTER
             geo.horizonStrength >= 0.34f || hasLabel("sky", "mountain", "beach", "sea", "sunset", "landscape", "nature") ->
@@ -474,7 +502,7 @@ class FramingCoachEngine {
             modeTag = "Portrait",
             subjectPoint = NormPoint(sx, sy),
             targetPoint = target,
-            trackedBox = face.toNormBox(),
+            trackedBox = smoothBox(face),
             isSubjectPinned = isUserPinned,
             lockProgress = if (status == CoachStatus.LOCKED) 1f else progress,
             suggestedRule = CompositionRule.RULE_OF_THIRDS
@@ -507,15 +535,20 @@ class FramingCoachEngine {
         }
 
         val curY = geo.horizonY
-        val targetY = if (curY <= 0.5f) 1f / 3f else 2f / 3f
+        val interestDelta = geo.upperRegionInterest - geo.lowerRegionInterest
+        val targetY = when {
+            interestDelta > 0.08f -> 2f / 3f
+            interestDelta < -0.08f -> 1f / 3f
+            else -> if (curY <= 0.5f) 1f / 3f else 2f / 3f
+        }
         val dy = abs(curY - targetY)
         val inDeadCenter = curY in 0.44f..0.56f
 
         val (status, headline) = when {
-            inDeadCenter -> CoachStatus.ADJUST to "Tilt off center"
+            inDeadCenter -> CoachStatus.ADJUST to if (targetY > 0.5f) "Tilt up · off center" else "Tilt down · off center"
             dy <= 0.075f -> CoachStatus.LOCKED to "Great horizon"
-            curY < targetY -> CoachStatus.ADJUST to "Tilt up · more sky"
-            else -> CoachStatus.ADJUST to "Tilt down · more ground"
+            curY < targetY -> CoachStatus.ADJUST to "Tilt up · favor upper"
+            else -> CoachStatus.ADJUST to "Tilt down · favor lower"
         }
 
         return CoachingInstruction(
@@ -568,7 +601,7 @@ class FramingCoachEngine {
             modeTag = "Center",
             subjectPoint = NormPoint(sx, sy),
             targetPoint = target,
-            trackedBox = box?.toNormBox(),
+            trackedBox = box?.let { smoothBox(it) },
             isSubjectPinned = isUserPinned,
             lockProgress = if (status == CoachStatus.LOCKED) 1f else geo.bilateralSymmetry.coerceIn(0f, 0.9f),
             suggestedRule = CompositionRule.CENTER_SYMMETRY
@@ -625,7 +658,7 @@ class FramingCoachEngine {
             modeTag = "Object",
             subjectPoint = NormPoint(sx, sy),
             targetPoint = target,
-            trackedBox = obj.toNormBox(),
+            trackedBox = smoothBox(obj),
             isSubjectPinned = isUserPinned,
             lockProgress = if (status == CoachStatus.LOCKED) 1f else (1f - dist / 0.28f).coerceIn(0f, 0.9f),
             suggestedRule = CompositionRule.RULE_OF_THIRDS
@@ -651,14 +684,49 @@ class FramingCoachEngine {
     }
 
     private fun smoothSubject(rawX: Float, rawY: Float): Pair<Float, Float> {
-        val alpha = 0.55f
         val prevX = smoothedSubjectX
         val prevY = smoothedSubjectY
-        val nx = if (prevX == null) rawX else prevX + alpha * (rawX - prevX)
-        val ny = if (prevY == null) rawY else prevY + alpha * (rawY - prevY)
+        if (prevX == null || prevY == null) {
+            smoothedSubjectX = rawX
+            smoothedSubjectY = rawY
+            return rawX to rawY
+        }
+        val dist = hypot((rawX - prevX).toDouble(), (rawY - prevY).toDouble()).toFloat()
+        if (dist <= 0.012f) {
+            return prevX to prevY
+        }
+        val alpha = if (dist >= 0.12f) 0.65f else 0.35f
+        val nx = prevX + alpha * (rawX - prevX)
+        val ny = prevY + alpha * (rawY - prevY)
         smoothedSubjectX = nx
         smoothedSubjectY = ny
         return nx to ny
+    }
+
+    private fun smoothBox(raw: NormalizedBox): NormBox {
+        val prev = smoothedBox
+        if (prev == null) {
+            return raw.toNormBox().also { smoothedBox = it }
+        }
+        val maxEdgeDelta = maxOf(
+            abs(raw.left - prev.left),
+            abs(raw.top - prev.top),
+            abs(raw.right - prev.right),
+            abs(raw.bottom - prev.bottom)
+        )
+        if (maxEdgeDelta <= 0.016f) {
+            return prev
+        }
+        val prevCx = (prev.left + prev.right) * 0.5f
+        val prevCy = (prev.top + prev.bottom) * 0.5f
+        val centerJump = hypot((raw.centerX - prevCx).toDouble(), (raw.centerY - prevCy).toDouble()).toFloat()
+        val alpha = if (centerJump >= 0.12f) 0.65f else 0.30f
+        return NormBox(
+            left = (prev.left + alpha * (raw.left - prev.left)).coerceIn(0f, 1f),
+            top = (prev.top + alpha * (raw.top - prev.top)).coerceIn(0f, 1f),
+            right = (prev.right + alpha * (raw.right - prev.right)).coerceIn(0f, 1f),
+            bottom = (prev.bottom + alpha * (raw.bottom - prev.bottom)).coerceIn(0f, 1f)
+        ).also { smoothedBox = it }
     }
 
     private fun iou(a: NormalizedBox, b: NormalizedBox): Float {

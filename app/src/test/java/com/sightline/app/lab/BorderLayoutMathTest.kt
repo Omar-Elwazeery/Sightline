@@ -38,4 +38,17 @@ class BorderLayoutMathTest {
             assertTrue(samples[i] in 0f..1f)
         }
     }
+
+    @Test
+    fun borderSizeScalingAndCaptionExpansionWorkAsExpected() {
+        val thin = BorderRenderer.computeLayout(1000, 1200, BorderStyle.PLAIN_WHITE, borderSize = 0.5f, hasCaption = false)
+        val thick = BorderRenderer.computeLayout(1000, 1200, BorderStyle.PLAIN_WHITE, borderSize = 1.6f, hasCaption = false)
+        assertTrue(thick.canvasWidth > thin.canvasWidth)
+        assertTrue(thick.canvasHeight > thin.canvasHeight)
+
+        val noCap = BorderRenderer.computeLayout(1000, 1200, BorderStyle.PLAIN_WHITE, borderSize = 1.0f, hasCaption = false)
+        val withCap = BorderRenderer.computeLayout(1000, 1200, BorderStyle.PLAIN_WHITE, borderSize = 1.0f, hasCaption = true)
+        assertEquals(noCap.canvasWidth, withCap.canvasWidth)
+        assertTrue(withCap.canvasHeight > noCap.canvasHeight)
+    }
 }

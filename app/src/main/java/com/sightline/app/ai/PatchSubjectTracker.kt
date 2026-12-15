@@ -63,62 +63,91 @@ class PatchSubjectTracker {
         if (gw < PATCH_DIM + 2 || gh < PATCH_DIM + 2) return false
 
         val half = PATCH_DIM / 2
-        val cx = (normX.coerceIn(0f, 1f) * (gw - 1)).roundToInt().coerceIn(half, gw - 1 - half)
-        val cy = (normY.coerceIn(0f, 1f) * (gh - 1)).roundToInt().coerceIn(half, gh - 1 - half)
+        val candidates = listOf(
+            0f to 0f,
+            0.035f to 0f,
+            -0.035f to 0f,
+            0f to 0.035f,
+            0f to -0.035f
+        )
+        var bestCx = -1
+        var bestCy = -1
+        var bestNorm = 0.0
+        var bestR: FloatArray? = null
+        var bestG: FloatArray? = null
+        var bestB: FloatArray? = null
+        var bestMr = 0.0
+        var bestMg = 0.0
+        var bestMb = 0.0
 
-        val rArr = FloatArray(PATCH_LEN)
-        val gArr = FloatArray(PATCH_LEN)
-        val bArr = FloatArray(PATCH_LEN)
-        var sumR = 0.0
-        var sumG = 0.0
-        var sumB = 0.0
-
-        var idx = 0
-        val startY = cy - half
-        val startX = cx - half
-        for (py in 0 until PATCH_DIM) {
-            val rowOff = (startY + py) * gw + startX
-            for (px in 0 until PATCH_DIM) {
-                val gi = rowOff + px
-                val rv = gridR[gi]
-                val gv = gridG[gi]
-                val bv = gridB[gi]
-                rArr[idx] = rv
-                gArr[idx] = gv
-                bArr[idx] = bv
-                sumR += rv
-                sumG += gv
-                sumB += bv
-                idx++
+        for ((ox, oy) in candidates) {
+            val cx = ((normX + ox).coerceIn(0f, 1f) * (gw - 1)).roundToInt().coerceIn(half, gw - 1 - half)
+            val cy = ((normY + oy).coerceIn(0f, 1f) * (gh - 1)).roundToInt().coerceIn(half, gh - 1 - half)
+            val rArr = FloatArray(PATCH_LEN)
+            val gArr = FloatArray(PATCH_LEN)
+            val bArr = FloatArray(PATCH_LEN)
+            var sumR = 0.0
+            var sumG = 0.0
+            var sumB = 0.0
+            var idx = 0
+            val startY = cy - half
+            val startX = cx - half
+            for (py in 0 until PATCH_DIM) {
+                val rowOff = (startY + py) * gw + startX
+                for (px in 0 until PATCH_DIM) {
+                    val gi = rowOff + px
+                    val rv = gridR[gi]
+                    val gv = gridG[gi]
+                    val bv = gridB[gi]
+                    rArr[idx] = rv
+                    gArr[idx] = gv
+                    bArr[idx] = bv
+                    sumR += rv
+                    sumG += gv
+                    sumB += bv
+                    idx++
+                }
             }
+            val mR = sumR / PATCH_LEN
+            val mG = sumG / PATCH_LEN
+            val mB = sumB / PATCH_LEN
+            var normSq = 0.0
+            for (i in 0 until PATCH_LEN) {
+                val dr = (rArr[i] - mR).toFloat()
+                val dg = (gArr[i] - mG).toFloat()
+                val db = (bArr[i] - mB).toFloat()
+                rArr[i] = dr
+                gArr[i] = dg
+                bArr[i] = db
+                normSq += dr * dr + dg * dg + db * db
+            }
+            val norm = sqrt(normSq)
+            if (norm > bestNorm) {
+                bestNorm = norm
+                bestCx = cx
+                bestCy = cy
+                bestR = rArr
+                bestG = gArr
+                bestB = bArr
+                bestMr = mR
+                bestMg = mG
+                bestMb = mB
+            }
+            // Prefer exact center immediately if sufficiently textured
+            if (ox == 0f && oy == 0f && norm >= 12.0) break
         }
 
-        val mR = sumR / PATCH_LEN
-        val mG = sumG / PATCH_LEN
-        val mB = sumB / PATCH_LEN
-        var normSq = 0.0
-        for (i in 0 until PATCH_LEN) {
-            val dr = (rArr[i] - mR).toFloat()
-            val dg = (gArr[i] - mG).toFloat()
-            val db = (bArr[i] - mB).toFloat()
-            rArr[i] = dr
-            gArr[i] = dg
-            bArr[i] = db
-            normSq += dr * dr + dg * dg + db * db
-        }
+        if (bestNorm < 12.0 || bestR == null || bestG == null || bestB == null) return false
 
-        val norm = sqrt(normSq)
-        if (norm < 12.0) return false
-
-        origR = rArr
-        origG = gArr
-        origB = bArr
-        origNorm = norm
-        origMeanR = mR
-        origMeanG = mG
-        origMeanB = mB
-        normCenterX = cx.toFloat() / max(1, gw - 1)
-        normCenterY = cy.toFloat() / max(1, gh - 1)
+        origR = bestR
+        origG = bestG
+        origB = bestB
+        origNorm = bestNorm
+        origMeanR = bestMr
+        origMeanG = bestMg
+        origMeanB = bestMb
+        normCenterX = bestCx.toFloat() / max(1, gw - 1)
+        normCenterY = bestCy.toFloat() / max(1, gh - 1)
         missedFrames = 0
         lastScore = 1.0
         lastMargin = 1.0
@@ -140,7 +169,7 @@ class PatchSubjectTracker {
         val minCy = half
         val maxCy = gh - 1 - half
 
-        // Tier 1: Local tracking around last known position (prevents cross-room teleporting)
+        // Tier 1: Local tracking around last known position (prevents cross-room teleporting; 2+ missed frames enter Tier 2 global uniqueness)
         if (missedFrames <= 1) {
             val prevCx = (normCenterX * max(1, gw - 1)).roundToInt().coerceIn(minCx, maxCx)
             val prevCy = (normCenterY * max(1, gh - 1)).roundToInt().coerceIn(minCy, maxCy)
@@ -151,6 +180,9 @@ class PatchSubjectTracker {
             var bestCombined = 0.0
             var bestZncc = 0.0
             var bestColorL1 = 255.0
+            var bestMeanR = origMeanR
+            var bestMeanG = origMeanG
+            var bestMeanB = origMeanB
 
             val lMinY = max(minCy, prevCy - localRadius)
             val lMaxY = min(maxCy, prevCy + localRadius)
@@ -166,6 +198,9 @@ class PatchSubjectTracker {
                         bestCombined = res.combined
                         bestZncc = res.zncc
                         bestColorL1 = res.colorL1
+                        bestMeanR = res.meanR
+                        bestMeanG = res.meanG
+                        bestMeanB = res.meanB
                         bestCx = cx
                         bestCy = cy
                     }
@@ -184,6 +219,9 @@ class PatchSubjectTracker {
                         bestCombined = res.combined
                         bestZncc = res.zncc
                         bestColorL1 = res.colorL1
+                        bestMeanR = res.meanR
+                        bestMeanG = res.meanG
+                        bestMeanB = res.meanB
                         fineCx = fx
                         fineCy = fy
                     }
@@ -197,8 +235,15 @@ class PatchSubjectTracker {
                 missedFrames = 0
                 lastScore = bestCombined
                 lastMargin = 1.0
-                normCenterX = fineCx.toFloat() / max(1, gw - 1)
-                normCenterY = fineCy.toFloat() / max(1, gh - 1)
+                if (bestZncc >= 0.76 && bestCombined >= 0.72) {
+                    // Gently adapt to Auto-Exposure shifts while keeping template structure locked
+                    origMeanR += 0.12 * (bestMeanR - origMeanR)
+                    origMeanG += 0.12 * (bestMeanG - origMeanG)
+                    origMeanB += 0.12 * (bestMeanB - origMeanB)
+                }
+                val (subX, subY) = refineSubPixel(gw, fineCx, fineCy, minCx, maxCx, minCy, maxCy, half, bestCombined, tR, tG, tB)
+                normCenterX = subX / max(1, gw - 1)
+                normCenterY = subY / max(1, gh - 1)
                 return currentBox()
             }
         }
@@ -271,8 +316,9 @@ class PatchSubjectTracker {
                 margin >= GLOBAL_MIN_MARGIN
             ) {
                 missedFrames = 0
-                normCenterX = fineCx.toFloat() / max(1, gw - 1)
-                normCenterY = fineCy.toFloat() / max(1, gh - 1)
+                val (subX, subY) = refineSubPixel(gw, fineCx, fineCy, minCx, maxCx, minCy, maxCy, half, fineRes.combined, tR, tG, tB)
+                normCenterX = subX / max(1, gw - 1)
+                normCenterY = subY / max(1, gh - 1)
                 return currentBox()
             }
         } else {
@@ -314,7 +360,47 @@ class PatchSubjectTracker {
         return Triple(bestCx, bestCy, bestRes)
     }
 
-    private data class PatchScore(val combined: Double, val zncc: Double, val colorL1: Double)
+    private fun refineSubPixel(
+        gw: Int,
+        cx: Int,
+        cy: Int,
+        minCx: Int,
+        maxCx: Int,
+        minCy: Int,
+        maxCy: Int,
+        half: Int,
+        centerScore: Double,
+        tR: FloatArray,
+        tG: FloatArray,
+        tB: FloatArray
+    ): Pair<Float, Float> {
+        val ox = if (cx in (minCx + 1)..(maxCx - 1)) {
+            val sL = scorePatch(gw, cx - 1, cy, half, tR, tG, tB).combined
+            val sR = scorePatch(gw, cx + 1, cy, half, tR, tG, tB).combined
+            parabolicOffset(sL, centerScore, sR)
+        } else 0f
+        val oy = if (cy in (minCy + 1)..(maxCy - 1)) {
+            val sU = scorePatch(gw, cx, cy - 1, half, tR, tG, tB).combined
+            val sD = scorePatch(gw, cx, cy + 1, half, tR, tG, tB).combined
+            parabolicOffset(sU, centerScore, sD)
+        } else 0f
+        return (cx + ox) to (cy + oy)
+    }
+
+    private fun parabolicOffset(left: Double, center: Double, right: Double): Float {
+        val denom = left - 2.0 * center + right
+        if (denom >= -1e-6) return 0f
+        return (0.5 * (left - right) / denom).toFloat().coerceIn(-0.48f, 0.48f)
+    }
+
+    private data class PatchScore(
+        val combined: Double,
+        val zncc: Double,
+        val colorL1: Double,
+        val meanR: Double = 0.0,
+        val meanG: Double = 0.0,
+        val meanB: Double = 0.0
+    )
 
     private fun scorePatch(
         gw: Int,
@@ -373,7 +459,7 @@ class PatchSubjectTracker {
         val colorDistSq = dR * dR + dG * dG + dB * dB
         val colorFactor = exp(-colorDistSq / (COLOR_SIGMA * COLOR_SIGMA))
         val combined = zncc * (0.45 + 0.55 * colorFactor)
-        return PatchScore(combined, zncc, colorL1)
+        return PatchScore(combined, zncc, colorL1, mR, mG, mB)
     }
 
     private fun downsampleRgb(argb: IntArray, w: Int, h: Int): Pair<Int, Int> {
@@ -428,9 +514,9 @@ class PatchSubjectTracker {
         private const val PATCH_LEN = PATCH_DIM * PATCH_DIM
         private const val COLOR_SIGMA = 58.0
 
-        private const val LOCAL_COMBINED_THRESHOLD = 0.62
-        private const val LOCAL_ZNCC_THRESHOLD = 0.60
-        private const val LOCAL_MAX_COLOR_L1 = 45.0
+        private const val LOCAL_COMBINED_THRESHOLD = 0.54
+        private const val LOCAL_ZNCC_THRESHOLD = 0.52
+        private const val LOCAL_MAX_COLOR_L1 = 62.0
 
         private const val GLOBAL_COMBINED_THRESHOLD = 0.72
         private const val GLOBAL_ZNCC_THRESHOLD = 0.68

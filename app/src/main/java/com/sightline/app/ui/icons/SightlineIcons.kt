@@ -345,4 +345,25 @@ object SightlineIcons {
             }
         }
     }
+
+    val TimerClock: ImageVector by lazy {
+        buildIcon("TimerClock") { s, w ->
+            strokePath(s, w) {
+                moveTo(9f, 2.5f); lineTo(15f, 2.5f)
+                moveTo(12f, 2.5f); lineTo(12f, 5.5f)
+                moveTo(19.5f, 13f); arcTo(7.5f, 7.5f, 0f, true, true, 4.5f, 13f); arcTo(7.5f, 7.5f, 0f, true, true, 19.5f, 13f)
+                moveTo(12f, 13f); lineTo(15.5f, 9.5f)
+            }
+        }
+    }
+
+    val ExportUp: ImageVector by lazy {
+        buildIcon("ExportUp") { s, w ->
+            strokePath(s, w) {
+                moveTo(12f, 15f); lineTo(12f, 4f)
+                moveTo(7.5f, 8.5f); lineTo(12f, 4f); lineTo(16.5f, 8.5f)
+                moveTo(4f, 17f); lineTo(4f, 19f); quadTo(4f, 20.5f, 5.5f, 20.5f); lineTo(18.5f, 20.5f); quadTo(20f, 20.5f, 20f, 19f); lineTo(20f, 17f)
+            }
+        }
+    }
 }

@@ -60,4 +60,30 @@ class LutGeneratorTest {
         assertEquals(2 * 2 * 2 * 3, parsed.rgbBytes.size)
         assertTrue((parsed.rgbBytes[3].toInt() and 0xFF) == 255)
     }
+
+    @Test
+    fun oklabNeutralPresetPreservesAchromaticGrayAndExportsRoundTripCube() {
+        val crisp = LutGenerator.generatePreset(FilmLookPreset.CRISP_CLEAN, 9)
+        // Neutral diagonal (i, i, i) should remain balanced R≈G≈B
+        val mid = 4
+        val idx = ((mid * 9 + mid) * 9 + mid) * 3
+        val r = crisp.rgbBytes[idx].toInt() and 0xFF
+        val g = crisp.rgbBytes[idx + 1].toInt() and 0xFF
+        val b = crisp.rgbBytes[idx + 2].toInt() and 0xFF
+        assertTrue("Neutral gray drifted: ($r,$g,$b)", kotlin.math.abs(r - g) <= 2 && kotlin.math.abs(g - b) <= 2)
+
+        val recipe = PhotoRecipe(
+            id = "export_test",
+            sourceUri = "content://test",
+            createdAtMs = 1L,
+            look = FilmLookPreset.DAYLIGHT_400,
+            adjustments = LabAdjustments(exposure = 0.2f, fade = 0.15f)
+        )
+        val baseLut = LutGenerator.generatePreset(FilmLookPreset.DAYLIGHT_400, 9)
+        val cubeStr = LutGenerator.exportToCubeString("My Export", recipe, baseLut, size = 9)
+        assertTrue(cubeStr.contains("LUT_3D_SIZE 9"))
+        val reparsed = LutGenerator.parseCube(ByteArrayInputStream(cubeStr.toByteArray()))
+        assertEquals(9, reparsed.size)
+        assertEquals(9 * 9 * 9 * 3, reparsed.rgbBytes.size)
+    }
 }

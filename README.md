@@ -2,7 +2,7 @@
 
 **Sightline v2.0.0** is an **entirely offline** Android photography suite styled with a **Leica / Analog Film Editorial** darkroom aesthetic (`#090908` warm obsidian, film-amber `#E8A838`, editorial serif headings, tabular monospace EXIF telemetry, custom uniform-stroke vector icons, and precision 41-tick dial sliders).
 
-Sightline floats over your stock OEM Camera so you keep **100% of native Xiaomi / GCam / Pixel HDR, Night Mode, and multi-lens ISP quality** — and pairs it with a unified **OpenGL ES 3.0 Offline Film Lab**, **EXIF-preserving gallery borders**, **offline composition assignments**, and an optional **CameraX Pro Cam**.
+Sightline floats over your stock OEM Camera so you keep **100% of native Xiaomi / GCam / Pixel HDR, Night Mode, and multi-lens ISP quality** — and pairs it with a unified **OpenGL ES 3.0 Offline Film Lab**, **EXIF-preserving gallery borders**, and an optional **CameraX Pro Cam**.
 
 ---
 
@@ -15,9 +15,9 @@ Sightline floats over your stock OEM Camera so you keep **100% of native Xiaomi 
 
 ## Screenshots
 
-| Coach Home | Darkroom Lab | Assignments | Pro Cam (`3:4`) |
-| :---: | :---: | :---: | :---: |
-| <img src="docs/screenshots/01_coach_home.png" width="210" alt="Coach Home" /> | <img src="docs/screenshots/02_darkroom.png" width="210" alt="Darkroom Film Lab" /> | <img src="docs/screenshots/03_assignments.png" width="210" alt="Composition Assignments" /> | <img src="docs/screenshots/04_pro_cam.png" width="210" alt="Pro Cam 3:4 Viewfinder" /> |
+| Coach Home | Darkroom Lab | Pro Cam (`3:4`) |
+| :---: | :---: | :---: |
+| <img src="docs/screenshots/01_coach_home.png" width="210" alt="Coach Home" /> | <img src="docs/screenshots/02_darkroom.png" width="210" alt="Darkroom Film Lab" /> | <img src="docs/screenshots/04_pro_cam.png" width="210" alt="Pro Cam 3:4 Viewfinder" /> |
 
 ---
 
@@ -39,10 +39,7 @@ Sightline floats over your stock OEM Camera so you keep **100% of native Xiaomi 
   - **9 Optical & Analog FX:** Film Grain, Grain Size, Halation, Highlight Bloom, 35mm Back-Door **Light Leak**, Procedural **Dust & Scratches**, Directional **Motion Blur**, Chromatic Aberration, and Vignette.
 - **10 EXIF-Preserving Borders & Share Cards:** `None`, `White`, `Black`, `Paper` (rag fibers + deckled edge), `Mat` (museum bevel frame), `Specs` (serif model header + red dot divider + monospace EXIF telemetry), `Instant`, `Film`, `Negative` (horizontal 35mm sprockets & amber frame rebate), and `Date` (authentic glowing **7-segment LED matrix** date stamp) — with full EXIF metadata preservation and **"See vs. Take"** before/after comparison export.
 
-### 3. Composition Assignments
-- **10 Offline Field Studies:** Guided framing assignments (*Doorway Frame*, *Leading Lines*, *High-Contrast Shadow*, *Symmetry Reflection*, *Negative Space*, *Diagonal Stairs*, *Architecture Corner*, *Scale & Hand*, *Repetition Row*, *Subject in Scene*) tracked with a 10-frame progress strip and evaluated offline inside the Coach.
-
-### 4. Built-In Pro Rangefinder Cam (`Pro Cam`)
+### 3. Built-In Pro Rangefinder Cam (`Pro Cam`)
 - Runtime-gated optional `CAMERA` permission (Coach overlay and Darkroom work without it).
 - True **`3:4` WYSIWYG aspect-locked** OpenGL ES 3.0 live 3D LUT preview (`uCropScale` center-crop transform + unified `4:3` CameraX streams + upright `ImageAnalysis` rotation).
 - Multi-lens **optical zoom stops**, collapsible EV dial slider, `HDR` / `RAW` capability badges, tap-to-focus, `Hunt` (toggleable `Exit` / `1×` zoom reset), `Box`, `Pose`, Leica-style double-ring shutter button, and 1-tap Darkroom handoff.

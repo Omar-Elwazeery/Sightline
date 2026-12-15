@@ -1,9 +1,12 @@
 package com.sightline.app.domain
 
+import kotlin.math.abs
+import kotlin.math.hypot
+
 /**
- * Pure-Kotlin complementary filter fusing ~2.2 FPS visual anchors (ZNCC / ML Kit) with
- * 60 Hz gyroscope deltas so the HUD reticle & brackets glide smoothly while still tracking
- * moving subjects. Caps unanchored extrapolation at 400 ms.
+ * Pure-Kotlin complementary filter fusing visual anchors (ZNCC / ML Kit) with 60 Hz gyroscope
+ * deltas so the HUD reticle & brackets glide smoothly while staying rock-solid (zero micro-jitter)
+ * when the phone is held still.
  */
 class HybridSubjectPredictor {
 
@@ -16,6 +19,7 @@ class HybridSubjectPredictor {
     private var predictedBox: NormBox? = null
     private var lastVisualAnchorMs: Long = 0L
     private var hasVisualAnchor: Boolean = false
+    private var isDirectedLock: Boolean = false
 
     @Synchronized
     fun reset() {
@@ -23,6 +27,7 @@ class HybridSubjectPredictor {
         predictedBox = null
         lastVisualAnchorMs = 0L
         hasVisualAnchor = false
+        isDirectedLock = false
     }
 
     @Synchronized
@@ -30,43 +35,75 @@ class HybridSubjectPredictor {
         point: NormPoint?,
         box: NormBox?,
         nowMs: Long,
-        isSteady: Boolean = false
+        isSteady: Boolean = false,
+        isDirectedTarget: Boolean = false
     ): PredictedSubject {
         if (point == null && box == null) {
             reset()
             return PredictedSubject(null, null)
         }
         lastVisualAnchorMs = nowMs
+        isDirectedLock = isDirectedTarget
 
-        if (!hasVisualAnchor || predictedPoint == null) {
+        if (!hasVisualAnchor || (predictedPoint == null && predictedBox == null)) {
             predictedPoint = point
             predictedBox = box
             hasVisualAnchor = true
             return PredictedSubject(predictedPoint, predictedBox)
         }
 
-        val alpha = if (isSteady) ALPHA_STEADY else ALPHA_MOVING
         if (point != null) {
-            val prev = predictedPoint!!
-            predictedPoint = NormPoint(
-                x = (prev.x + alpha * (point.x - prev.x)).coerceIn(0f, 1f),
-                y = (prev.y + alpha * (point.y - prev.y)).coerceIn(0f, 1f)
-            )
+            val prev = predictedPoint
+            if (prev == null) {
+                predictedPoint = point
+            } else {
+                val dist = hypot((point.x - prev.x).toDouble(), (point.y - prev.y).toDouble()).toFloat()
+                val deadband = if (isDirectedTarget) STEADY_DIRECTED_DEADBAND else STEADY_POINT_DEADBAND
+                if (isSteady && dist <= deadband) {
+                    // Inside noise deadband while phone is steady -> freeze rock-solid
+                    predictedPoint = prev
+                } else {
+                    val alpha = when {
+                        !isSteady -> ALPHA_MOVING
+                        dist >= 0.08f -> 0.55f
+                        else -> ALPHA_STEADY
+                    }
+                    predictedPoint = NormPoint(
+                        x = (prev.x + alpha * (point.x - prev.x)).coerceIn(0f, 1f),
+                        y = (prev.y + alpha * (point.y - prev.y)).coerceIn(0f, 1f)
+                    )
+                }
+            }
         } else {
             predictedPoint = null
         }
 
         if (box != null) {
             val prevBox = predictedBox
-            predictedBox = if (prevBox == null) {
-                box
+            if (prevBox == null) {
+                predictedBox = box
             } else {
-                NormBox(
-                    left = (prevBox.left + alpha * (box.left - prevBox.left)).coerceIn(0f, 1f),
-                    top = (prevBox.top + alpha * (box.top - prevBox.top)).coerceIn(0f, 1f),
-                    right = (prevBox.right + alpha * (box.right - prevBox.right)).coerceIn(0f, 1f),
-                    bottom = (prevBox.bottom + alpha * (box.bottom - prevBox.bottom)).coerceIn(0f, 1f)
+                val maxEdgeDelta = maxOf(
+                    abs(box.left - prevBox.left),
+                    abs(box.top - prevBox.top),
+                    abs(box.right - prevBox.right),
+                    abs(box.bottom - prevBox.bottom)
                 )
+                if (isSteady && maxEdgeDelta <= STEADY_BOX_DEADBAND) {
+                    predictedBox = prevBox
+                } else {
+                    val alpha = when {
+                        !isSteady -> ALPHA_MOVING
+                        maxEdgeDelta >= 0.10f -> 0.55f
+                        else -> ALPHA_BOX_STEADY
+                    }
+                    predictedBox = NormBox(
+                        left = (prevBox.left + alpha * (box.left - prevBox.left)).coerceIn(0f, 1f),
+                        top = (prevBox.top + alpha * (box.top - prevBox.top)).coerceIn(0f, 1f),
+                        right = (prevBox.right + alpha * (box.right - prevBox.right)).coerceIn(0f, 1f),
+                        bottom = (prevBox.bottom + alpha * (box.bottom - prevBox.bottom)).coerceIn(0f, 1f)
+                    )
+                }
             }
         } else {
             predictedBox = null
@@ -78,7 +115,9 @@ class HybridSubjectPredictor {
     @Synchronized
     fun onGyroDelta(dx: Float, dy: Float, nowMs: Long): PredictedSubject? {
         if (!hasVisualAnchor) return null
-        if (nowMs - lastVisualAnchorMs > MAX_EXTRAPOLATION_MS) {
+        if (abs(dx) < 1e-6f && abs(dy) < 1e-6f) return null
+        val maxExtrap = if (isDirectedLock) MAX_DIRECTED_EXTRAPOLATION_MS else MAX_EXTRAPOLATION_MS
+        if (nowMs - lastVisualAnchorMs > maxExtrap) {
             return null
         }
 
@@ -112,7 +151,12 @@ class HybridSubjectPredictor {
 
     companion object {
         internal const val MAX_EXTRAPOLATION_MS = 400L
+        internal const val MAX_DIRECTED_EXTRAPOLATION_MS = 2200L
         internal const val ALPHA_MOVING = 0.65f
-        internal const val ALPHA_STEADY = 0.85f
+        internal const val ALPHA_STEADY = 0.22f
+        internal const val ALPHA_BOX_STEADY = 0.20f
+        internal const val STEADY_POINT_DEADBAND = 0.018f
+        internal const val STEADY_DIRECTED_DEADBAND = 0.024f
+        internal const val STEADY_BOX_DEADBAND = 0.024f
     }
 }
