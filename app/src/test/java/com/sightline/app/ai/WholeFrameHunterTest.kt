@@ -122,6 +122,114 @@ class WholeFrameHunterTest {
         )
     }
 
+    private fun blankScene(w: Int, h: Int, gray: Int): Pair<ByteArray, IntArray> {
+        val luma = ByteArray(w * h) { gray.toByte() }
+        val argb = IntArray(w * h) { (0xFF shl 24) or (gray shl 16) or (gray shl 8) or gray }
+        return luma to argb
+    }
+
+    private fun paintBlock(
+        luma: ByteArray, argb: IntArray, w: Int,
+        fx: Float, fy: Float, half: Int, r: Int, g: Int, b: Int, h: Int
+    ) {
+        val cx = (w * fx).toInt()
+        val cy = (h * fy).toInt()
+        val lv = ((77 * r + 150 * g + 29 * b) ushr 8).toByte()
+        val px = (0xFF shl 24) or (r shl 16) or (g shl 8) or b
+        for (y in (cy - half)..(cy + half)) {
+            for (x in (cx - half)..(cx + half)) {
+                luma[y * w + x] = lv
+                argb[y * w + x] = px
+            }
+        }
+    }
+
+    @Test
+    fun skinTonedSurface_isNotCalledPortraitWithoutPersonEvidence() {
+        val w = 160
+        val h = 200
+        val (luma, argb) = blankScene(w, h, 45)
+        // Beige / skin-toned patch (sand, wood, brick) with no face and no person label
+        paintBlock(luma, argb, w, 0.30f, 0.32f, 12, 225, 165, 125, h)
+
+        val rec = WholeFrameHunter.hunt(luma, argb, w, h, SceneFeatures(geometry = GeometryFeatures(meanLuma = 60f)))
+        assertNotNull(rec)
+        assertTrue("Expected a non-portrait style, got ${rec!!.styleTag}", rec.styleTag != "Portrait")
+    }
+
+    @Test
+    fun suggestedZoom_followsSubjectSize() {
+        val w = 160
+        val h = 200
+
+        val (smallLuma, smallArgb) = blankScene(w, h, 45)
+        paintBlock(smallLuma, smallArgb, w, 0.34f, 0.34f, 6, 230, 120, 40, h)
+        val small = WholeFrameHunter.hunt(smallLuma, smallArgb, w, h, SceneFeatures(geometry = GeometryFeatures(meanLuma = 50f)))
+
+        val (bigLuma, bigArgb) = blankScene(w, h, 45)
+        paintBlock(bigLuma, bigArgb, w, 0.34f, 0.34f, 17, 230, 120, 40, h)
+        val big = WholeFrameHunter.hunt(bigLuma, bigArgb, w, h, SceneFeatures(geometry = GeometryFeatures(meanLuma = 60f)))
+
+        assertNotNull(small)
+        assertNotNull(big)
+        assertTrue(
+            "Small subject should get more zoom than a big one (small=${small!!.suggestedZoomRatio}, big=${big!!.suggestedZoomRatio})",
+            small.suggestedZoomRatio > big.suggestedZoomRatio
+        )
+    }
+
+    @Test
+    fun detectedObject_doesNotWinOnDetectionAlone() {
+        val w = 160
+        val h = 200
+        val (luma, argb) = blankScene(w, h, 50)
+        // Vivid isolated subject the detector missed
+        paintBlock(luma, argb, w, 0.30f, 0.30f, 12, 240, 150, 30, h)
+        // Detector box over a flat, featureless area (e.g. a plain parked car body in shadow)
+        val flatObject = NormalizedBox(left = 0.55f, top = 0.58f, right = 0.80f, bottom = 0.80f)
+
+        val scene = SceneFeatures(objects = listOf(flatObject), geometry = GeometryFeatures(meanLuma = 60f))
+        val rec = WholeFrameHunter.hunt(luma, argb, w, h, scene)
+        assertNotNull(rec)
+        assertTrue(
+            "Vivid spot should beat a flat detection; got (${rec!!.subjectPoint.x}, ${rec.subjectPoint.y})",
+            rec.subjectPoint.x < 0.45f && rec.subjectPoint.y < 0.45f
+        )
+    }
+
+    @Test
+    fun prominentFace_stillLeads() {
+        val w = 160
+        val h = 200
+        val (luma, argb) = blankScene(w, h, 50)
+        // Moderately colorful spot elsewhere
+        paintBlock(luma, argb, w, 0.70f, 0.70f, 10, 60, 150, 200, h)
+        // Skin-toned face region at upper-left third
+        paintBlock(luma, argb, w, 0.33f, 0.34f, 18, 225, 165, 125, h)
+        val face = NormalizedBox(left = 0.22f, top = 0.25f, right = 0.44f, bottom = 0.43f)
+
+        val scene = SceneFeatures(faces = listOf(face), geometry = GeometryFeatures(meanLuma = 70f))
+        val rec = WholeFrameHunter.hunt(luma, argb, w, h, scene)
+        assertNotNull(rec)
+        assertTrue("Expected Portrait, got ${rec!!.styleTag}", rec.styleTag == "Portrait")
+        assertTrue(rec.subjectPoint.x < 0.45f)
+    }
+
+    @Test
+    fun featurelessScene_doesNotPadIdeasWithFiller() {
+        val w = 160
+        val h = 200
+        val (luma, argb) = blankScene(w, h, 60)
+        // One clear standout; everything else is flat
+        paintBlock(luma, argb, w, 0.30f, 0.30f, 11, 235, 80, 60, h)
+
+        val ideas = WholeFrameHunter.huntTopCandidates(
+            luma, argb, w, h, SceneFeatures(geometry = GeometryFeatures(meanLuma = 65f)), maxCandidates = 3
+        )
+        assertTrue("Expected the standout first", ideas.isNotEmpty() && ideas.first().subjectPoint.x < 0.45f)
+        assertTrue("Expected no filler ideas from flat wall, got ${ideas.size}", ideas.size == 1)
+    }
+
     @Test
     fun huntTopCandidates_returnsSpatiallyDistinctFramingIdeas() {
         val w = 160

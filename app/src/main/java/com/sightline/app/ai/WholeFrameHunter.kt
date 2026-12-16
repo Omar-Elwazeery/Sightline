@@ -10,10 +10,14 @@ import kotlin.math.min
 import kotlin.math.sqrt
 
 /**
- * Pure-Kotlin unbiased aesthetic composition hunter: searches an interior 5x7 grid [0.18..0.82]
- * plus ML Kit detections across four equal photographic pillars (figure-ground isolation,
- * light/color/tonal richness, leading-line convergence, and rule-of-thirds balance) with zero
- * vertical bias toward sky or buildings, returning up to N spatially diverse framing ideas.
+ * Pure-Kotlin, content-blind composition hunter.
+ *
+ * Every candidate (interior grid spots at three subject sizes, ML Kit objects, ML Kit faces) is
+ * measured with the same visual features. A spot wins because it stands out from the rest of
+ * *this* frame — features are scored relative to the scene's own baseline (median and spread of
+ * the grid spots) — never because of what it is. Detector hits only add a modest "a coherent
+ * thing is here" prior. The framing of the resulting shot is scored too: thirds placement,
+ * leading lines, busy crop edges and clipped exposure. Returns up to N spatially diverse ideas.
  */
 object WholeFrameHunter {
 
@@ -22,6 +26,23 @@ object WholeFrameHunter {
     private const val MIN_COORD = 0.18f
     private const val MAX_COORD = 0.82f
     private const val MIN_CANDIDATE_DIST = 0.24f
+    private const val MIN_SCORE = 0.14f
+
+    /** Runner-up ideas must reach this fraction of the best score, so ideas 2 and 3 are never filler. */
+    private const val RUNNER_UP_RATIO = 0.40f
+
+    /** Inner (subject) radii, as a fraction of the frame, tried at every grid position. */
+    private val GRID_RADII = floatArrayOf(0.045f, 0.065f, 0.095f)
+
+    /** Desired subject span in the final (zoomed) shot, as a fraction of the frame. */
+    private const val TARGET_SUBJECT_SPAN = 0.30f
+
+    private const val SURROUND_SCALE = 2.6f
+    private const val MIN_SPREAD = 0.06f
+    private const val REL_MIN = -1.5f
+    private const val REL_MAX = 3.0f
+
+    private enum class Source { GRID, OBJECT, FACE }
 
     private data class CenterSurroundMetrics(
         val innerContrast: Float,
@@ -29,13 +50,46 @@ object WholeFrameHunter {
         val lumaSeparation: Float,
         val perimeterCut: Float,
         val tonalRichness: Float,
-        val highlightPop: Float
+        val highlightPop: Float,
+        val clipFraction: Float
     )
 
     private data class ColorMetrics(
         val chromaPop: Float,
         val skinRatio: Float,
         val colorSeparation: Float
+    )
+
+    private class Spot(
+        val source: Source,
+        val nx: Float,
+        val ny: Float,
+        val radius: Float,
+        val detBox: NormalizedBox?,
+        val cs: CenterSurroundMetrics,
+        val cm: ColorMetrics,
+        val saliency: Float,
+        val fgConf: Float
+    ) {
+        /** Subject separates from its surroundings in brightness and edge energy. */
+        val figureGround: Float =
+            cs.lumaSeparation * 0.90f +
+                max(0f, cs.innerContrast - cs.surroundContrast) * 1.55f +
+                cs.innerContrast * 0.30f -
+                cs.surroundContrast * 0.70f
+
+        /** Saturation, color contrast against surroundings, tonal range and glow. Skin is NOT counted here. */
+        val lightColor: Float =
+            cm.chromaPop * 0.72f +
+                cm.colorSeparation * 0.95f +
+                cs.tonalRichness * 0.55f +
+                cs.highlightPop * 0.35f
+    }
+
+    private class Baseline(
+        val fgMedian: Float, val fgSpread: Float,
+        val lcMedian: Float, val lcSpread: Float,
+        val salMedian: Float, val salSpread: Float
     )
 
     private data class ScoredCandidate(
@@ -68,19 +122,18 @@ object WholeFrameHunter {
         if (geo.meanLuma < 16f && scene.faces.isEmpty() && scene.objects.isEmpty()) return emptyList()
 
         val hasColor = argb.size >= width * height
-        val computedSaliency = saliencyMap ?: SaliencyMapExtractor.extract(luma, argb, width, height)
+        val saliency = saliencyMap ?: SaliencyMapExtractor.extract(luma, argb, width, height)
         val hasFgMask = foregroundMask != null && maskWidth > 4 && maskHeight > 4 && foregroundMask.size >= maskWidth * maskHeight
-        val candidates = mutableListOf<ScoredCandidate>()
-        // The selfie segmenter marks any near object as foreground, so it only counts as a
-        // person signal when something else (a face or person-type label) confirms a human.
+        // The selfie segmenter marks any near object as foreground, and skin-toned pixels also match
+        // sand, wood and brick, so both only count when a face or person-type label confirms a human.
         val personEvidence = scene.faces.isNotEmpty() || SubjectLabelJudge.hasPersonEvidence(scene.labels)
 
-        fun sampleFgMask(nx: Float, ny: Float): Float {
+        fun sampleFgMask(nx: Float, ny: Float, r: Float): Float {
             if (!hasFgMask || foregroundMask == null) return 0f
-            val x0 = ((nx - 0.055f) * (maskWidth - 1)).toInt().coerceIn(0, maskWidth - 1)
-            val x1 = ((nx + 0.055f) * (maskWidth - 1)).toInt().coerceIn(x0, maskWidth - 1)
-            val y0 = ((ny - 0.055f) * (maskHeight - 1)).toInt().coerceIn(0, maskHeight - 1)
-            val y1 = ((ny + 0.055f) * (maskHeight - 1)).toInt().coerceIn(y0, maskHeight - 1)
+            val x0 = ((nx - r) * (maskWidth - 1)).toInt().coerceIn(0, maskWidth - 1)
+            val x1 = ((nx + r) * (maskWidth - 1)).toInt().coerceIn(x0, maskWidth - 1)
+            val y0 = ((ny - r) * (maskHeight - 1)).toInt().coerceIn(0, maskHeight - 1)
+            val y1 = ((ny + r) * (maskHeight - 1)).toInt().coerceIn(y0, maskHeight - 1)
             var sum = 0f
             var cnt = 0
             for (y in y0..y1) {
@@ -93,143 +146,64 @@ object WholeFrameHunter {
             return if (cnt > 0) (sum / cnt).coerceIn(0f, 1f) else 0f
         }
 
-        // 1. Score explicit ML Kit faces inside usable interior zone
-        for (face in scene.faces) {
-            val cx = face.centerX
-            val cy = face.eyeLineY
-            if (cx !in MIN_COORD..MAX_COORD || cy !in MIN_COORD..MAX_COORD) continue
-            val offCenter = hypot((cx - 0.5f).toDouble(), (cy - 0.5f).toDouble()).toFloat()
-            val score = 1.65f + face.area * 2.2f + offCenter * 0.35f
-            val h = (face.bottom - face.top).coerceAtLeast(0.08f)
-            candidates.add(
-                ScoredCandidate(
-                    score = score,
-                    rec = HuntRecommendation(
-                        subjectPoint = NormPoint(cx.coerceIn(0f, 1f), cy.coerceIn(0f, 1f)),
-                        box = NormBox(face.left, face.top, face.right, face.bottom),
-                        suggestedZoomRatio = (0.42f / h).coerceIn(1.5f, 2.8f),
-                        styleTag = "Portrait",
-                        headline = if (cy < 0.32f) "Tilt up · frame portrait" else "Frame portrait"
-                    )
-                )
+        fun measure(source: Source, nx: Float, ny: Float, r: Float, detBox: NormalizedBox? = null): Spot {
+            val cs = measureCenterSurround(luma, width, height, nx, ny, r)
+            val cm = if (hasColor) measureColorAndSkin(argb, width, height, nx, ny, r) else ColorMetrics(0f, 0f, 0f)
+            return Spot(
+                source = source,
+                nx = nx,
+                ny = ny,
+                radius = r,
+                detBox = detBox,
+                cs = cs,
+                cm = cm,
+                saliency = saliency.sampleRegionMean(nx, ny, r, r),
+                fgConf = sampleFgMask(nx, ny, r)
             )
         }
 
-        // 2. Score ML Kit objects fairly (no oversized constant bonus; dull slabs don't beat richer visual spots)
-        for (obj in scene.objects) {
-            val cx = obj.centerX
-            val cy = obj.centerY
-            if (cx !in MIN_COORD..MAX_COORD || cy !in MIN_COORD..MAX_COORD) continue
-            val offCenter = hypot((cx - 0.5f).toDouble(), (cy - 0.5f).toDouble()).toFloat()
-            val cs = measureCenterSurround(luma, width, height, cx, cy)
-            val cm = if (hasColor) measureColorAndSkin(argb, width, height, cx, cy) else ColorMetrics(0f, 0f, 0f)
-            val isolation = cs.lumaSeparation * 0.85f +
-                max(0f, cs.innerContrast - cs.surroundContrast) * 1.40f -
-                cs.surroundContrast * 0.60f
-            val visualPop = cm.chromaPop * 0.45f + cm.colorSeparation * 0.65f + cs.tonalRichness * 0.35f
-            val slabPenalty = if (obj.area > 0.35f) 0.55f else 0f
-            val score = 0.78f + isolation + visualPop + offCenter * 0.30f - cs.perimeterCut * 0.25f - slabPenalty
-            val span = max(obj.right - obj.left, obj.bottom - obj.top).coerceAtLeast(0.12f)
-            candidates.add(
-                ScoredCandidate(
-                    score = score,
-                    rec = HuntRecommendation(
-                        subjectPoint = NormPoint(cx.coerceIn(0f, 1f), cy.coerceIn(0f, 1f)),
-                        box = NormBox(obj.left, obj.top, obj.right, obj.bottom),
-                        suggestedZoomRatio = (0.52f / span).coerceIn(1.5f, 3.0f),
-                        styleTag = "Subject",
-                        headline = elevationHeadline(cy, "Isolate subject")
-                    )
-                )
-            )
-        }
-
-        // 3. Evaluate 5x7 interior grid cells symmetrically across figure-ground, light/color, lines, and thirds
-        val cellHalfW = 0.09f
-        val cellHalfH = 0.08f
+        // 1. Measure the scene: interior grid at three subject sizes. These spots also form the baseline.
+        val gridSpots = ArrayList<Spot>(GRID_COLS * GRID_ROWS * GRID_RADII.size)
         for (gy in 0 until GRID_ROWS) {
             val ny = MIN_COORD + (MAX_COORD - MIN_COORD) * (gy.toFloat() / (GRID_ROWS - 1))
             for (gx in 0 until GRID_COLS) {
                 val nx = MIN_COORD + (MAX_COORD - MIN_COORD) * (gx.toFloat() / (GRID_COLS - 1))
-                val cs = measureCenterSurround(luma, width, height, nx, ny)
-                val cm = if (hasColor) measureColorAndSkin(argb, width, height, nx, ny) else ColorMetrics(0f, 0f, 0f)
-
-                val figureGround = cs.lumaSeparation * 0.90f +
-                    max(0f, cs.innerContrast - cs.surroundContrast) * 1.55f +
-                    cs.innerContrast * 0.30f -
-                    cs.surroundContrast * 0.70f
-
-                val lightAndColor = cm.chromaPop * 0.72f +
-                    cm.colorSeparation * 0.95f +
-                    cs.tonalRichness * 0.55f +
-                    cs.highlightPop * 0.35f +
-                    cm.skinRatio * 1.25f
-
-                val saliencyBoost = computedSaliency.sampleRegionMean(nx, ny) * 0.58f
-                val fgConf = sampleFgMask(nx, ny)
-                val fgBoost = if (personEvidence && fgConf >= 0.45f) (fgConf - 0.35f) * 1.35f else 0f
-
-                val offCenterDist = hypot((nx - 0.5f).toDouble(), (ny - 0.5f).toDouble()).toFloat()
-                val offCenterBonus = if (offCenterDist in 0.08f..0.38f) 0.18f else 0f
-
-                val thirdsBonus = ruleOfThirdsProximity(nx, ny) * 0.22f
-
-                val vanishingBonus = if (geo.convergingLinesScore >= 0.25f) {
-                    val vd = hypot((nx - geo.estimatedVanishingX).toDouble(), (ny - geo.estimatedVanishingY).toDouble()).toFloat()
-                    (0.35f - vd).coerceAtLeast(0f) * 1.15f
-                } else {
-                    0f
-                }
-
-                val score = figureGround + lightAndColor + saliencyBoost + fgBoost + offCenterBonus + thirdsBonus + vanishingBonus -
-                    cs.perimeterCut * 0.35f
-
-                if (score <= 0.14f) continue
-
-                val style = when {
-                    personEvidence && (cm.skinRatio >= 0.24f || fgConf >= 0.62f) -> "Portrait"
-                    geo.convergingLinesScore >= 0.28f && vanishingBonus > 0.14f -> "Perspective"
-                    cm.colorSeparation >= 0.20f || cm.chromaPop >= 0.32f || cs.tonalRichness >= 0.38f -> "Light & Color"
-                    else -> "Detail"
-                }
-                val headline = when (style) {
-                    "Portrait" -> elevationHeadline(ny, "Frame portrait")
-                    "Perspective" -> "Aim into lines"
-                    "Light & Color" -> elevationHeadline(ny, "Frame light & color")
-                    else -> elevationHeadline(ny, "Frame focal spot")
-                }
-                val zoom = when {
-                    style == "Portrait" -> 1.9f
-                    style == "Light & Color" -> 1.7f
-                    else -> 2.1f
-                }
-
-                candidates.add(
-                    ScoredCandidate(
-                        score = score,
-                        rec = HuntRecommendation(
-                            subjectPoint = NormPoint(nx.coerceIn(0f, 1f), ny.coerceIn(0f, 1f)),
-                            box = NormBox(
-                                left = (nx - cellHalfW).coerceIn(0.05f, 0.95f),
-                                top = (ny - cellHalfH).coerceIn(0.05f, 0.95f),
-                                right = (nx + cellHalfW).coerceIn(0.05f, 0.95f),
-                                bottom = (ny + cellHalfH).coerceIn(0.05f, 0.95f)
-                            ),
-                            suggestedZoomRatio = zoom,
-                            styleTag = style,
-                            headline = headline
-                        )
-                    )
-                )
+                for (r in GRID_RADII) gridSpots.add(measure(Source.GRID, nx, ny, r))
             }
         }
 
-        val sorted = candidates
-            .filter { it.score > 0.14f }
-            .sortedByDescending { it.score }
+        // 2. Measure detections with the same features, at their own size. Category is never used.
+        val detectionSpots = ArrayList<Spot>()
+        for (obj in scene.objects) {
+            val cx = obj.centerX
+            val cy = obj.centerY
+            if (cx !in MIN_COORD..MAX_COORD || cy !in MIN_COORD..MAX_COORD) continue
+            detectionSpots.add(measure(Source.OBJECT, cx, cy, radiusForBox(obj), obj))
+        }
+        for (face in scene.faces) {
+            val cx = face.centerX
+            val cy = face.eyeLineY
+            if (cx !in MIN_COORD..MAX_COORD || cy !in MIN_COORD..MAX_COORD) continue
+            detectionSpots.add(measure(Source.FACE, cx, face.centerY, radiusForBox(face), face))
+        }
+
+        val baseline = buildBaseline(gridSpots)
+
+        // 3. Score every spot the same way.
+        val candidates = ArrayList<ScoredCandidate>(gridSpots.size + detectionSpots.size)
+        for (spot in gridSpots + detectionSpots) {
+            val scored = scoreSpot(spot, baseline, geo, personEvidence) ?: continue
+            candidates.add(scored)
+        }
+
+        // 4. Pick spatially diverse ideas. Several sizes of the same grid spot collapse into the best one.
+        val sorted = candidates.filter { it.score > MIN_SCORE }.sortedByDescending { it.score }
+        val best = sorted.firstOrNull()?.score ?: return emptyList()
+        val runnerUpFloor = max(MIN_SCORE, best * RUNNER_UP_RATIO)
 
         val picked = mutableListOf<HuntRecommendation>()
         for (cand in sorted) {
+            if (picked.isNotEmpty() && cand.score < runnerUpFloor) break
             val pt = cand.rec.subjectPoint
             val tooClose = picked.any { prev ->
                 hypot((pt.x - prev.subjectPoint.x).toDouble(), (pt.y - prev.subjectPoint.y).toDouble()).toFloat() < MIN_CANDIDATE_DIST
@@ -241,6 +215,150 @@ object WholeFrameHunter {
         }
         return picked
     }
+
+    private fun scoreSpot(
+        spot: Spot,
+        baseline: Baseline,
+        geo: GeometryFeatures,
+        personEvidence: Boolean
+    ): ScoredCandidate? {
+        val cs = spot.cs
+        val cm = spot.cm
+        val nx = spot.nx
+        val ny = spot.ny
+
+        // How much this spot stands out from the rest of this scene (scene-relative, robust).
+        val standout =
+            rel(spot.figureGround, baseline.fgMedian, baseline.fgSpread) * 0.45f +
+                rel(spot.lightColor, baseline.lcMedian, baseline.lcSpread) * 0.35f +
+                rel(spot.saliency, baseline.salMedian, baseline.salSpread) * 0.30f
+
+        // Absolute interest keeps a genuinely strong scene from flattening to zero.
+        val absolute = spot.figureGround * 0.50f + spot.lightColor * 0.45f + spot.saliency * 0.35f
+
+        val people = if (personEvidence) {
+            val fgBoost = if (spot.fgConf >= 0.45f) (spot.fgConf - 0.35f) * 1.35f else 0f
+            cm.skinRatio * 0.90f + fgBoost
+        } else {
+            0f
+        }
+
+        // Framing quality of the resulting shot.
+        val offCenterDist = hypot((nx - 0.5f).toDouble(), (ny - 0.5f).toDouble()).toFloat()
+        val offCenterBonus = if (offCenterDist in 0.08f..0.38f) 0.18f else 0f
+        val thirdsBonus = ruleOfThirdsProximity(nx, ny) * 0.22f
+        val vanishingBonus = if (geo.convergingLinesScore >= 0.25f) {
+            val vd = hypot((nx - geo.estimatedVanishingX).toDouble(), (ny - geo.estimatedVanishingY).toDouble()).toFloat()
+            (0.35f - vd).coerceAtLeast(0f) * 1.15f
+        } else {
+            0f
+        }
+        val clipPenalty = ((cs.clipFraction - 0.30f) / 0.70f).coerceAtLeast(0f) * 0.60f
+        val composition = offCenterBonus + thirdsBonus + vanishingBonus - cs.perimeterCut * 0.35f - clipPenalty
+
+        // Detector evidence says "a coherent thing is here", never what it is.
+        val det = spot.detBox
+        val prior = when (spot.source) {
+            Source.GRID -> 0f
+            Source.OBJECT -> 0.20f - (if (det != null && det.area > 0.35f) 0.55f else 0f)
+            Source.FACE -> 0.55f + min(det?.area ?: 0f, 0.12f) * 4.0f
+        }
+
+        val score = standout * 0.55f + absolute + people + composition + prior
+        if (score <= MIN_SCORE) return null
+
+        val style = when {
+            spot.source == Source.FACE -> "Portrait"
+            personEvidence && (cm.skinRatio >= 0.24f || spot.fgConf >= 0.62f) -> "Portrait"
+            geo.convergingLinesScore >= 0.28f && vanishingBonus > 0.14f -> "Perspective"
+            spot.source == Source.OBJECT -> "Subject"
+            cm.colorSeparation >= 0.20f || cm.chromaPop >= 0.32f || cs.tonalRichness >= 0.38f -> "Light & Color"
+            else -> "Detail"
+        }
+
+        val rec = when (spot.source) {
+            Source.FACE -> {
+                val face = det!!
+                val h = (face.bottom - face.top).coerceAtLeast(0.08f)
+                HuntRecommendation(
+                    subjectPoint = NormPoint(nx.coerceIn(0f, 1f), face.eyeLineY.coerceIn(0f, 1f)),
+                    box = NormBox(face.left, face.top, face.right, face.bottom),
+                    suggestedZoomRatio = (0.42f / h).coerceIn(1.5f, 2.8f),
+                    styleTag = style,
+                    headline = if (face.eyeLineY < 0.32f) "Tilt up · frame portrait" else "Frame portrait"
+                )
+            }
+            Source.OBJECT -> {
+                val obj = det!!
+                val span = max(obj.right - obj.left, obj.bottom - obj.top).coerceAtLeast(0.12f)
+                HuntRecommendation(
+                    subjectPoint = NormPoint(nx.coerceIn(0f, 1f), ny.coerceIn(0f, 1f)),
+                    box = NormBox(obj.left, obj.top, obj.right, obj.bottom),
+                    suggestedZoomRatio = (0.52f / span).coerceIn(1.5f, 3.0f),
+                    styleTag = style,
+                    headline = headlineFor(style, ny)
+                )
+            }
+            Source.GRID -> {
+                val halfW = spot.radius * 1.65f
+                val halfH = spot.radius * 1.45f
+                HuntRecommendation(
+                    subjectPoint = NormPoint(nx.coerceIn(0f, 1f), ny.coerceIn(0f, 1f)),
+                    box = NormBox(
+                        left = (nx - halfW).coerceIn(0.05f, 0.95f),
+                        top = (ny - halfH).coerceIn(0.05f, 0.95f),
+                        right = (nx + halfW).coerceIn(0.05f, 0.95f),
+                        bottom = (ny + halfH).coerceIn(0.05f, 0.95f)
+                    ),
+                    suggestedZoomRatio = zoomForRadius(spot.radius),
+                    styleTag = style,
+                    headline = headlineFor(style, ny)
+                )
+            }
+        }
+        return ScoredCandidate(score, rec)
+    }
+
+    private fun headlineFor(style: String, ny: Float): String = when (style) {
+        "Portrait" -> elevationHeadline(ny, "Frame portrait")
+        "Perspective" -> "Aim into lines"
+        "Subject" -> elevationHeadline(ny, "Isolate subject")
+        "Light & Color" -> elevationHeadline(ny, "Frame light & color")
+        else -> elevationHeadline(ny, "Frame focal spot")
+    }
+
+    /** Zoom so a subject of this radius fills about [TARGET_SUBJECT_SPAN] of the final frame. */
+    private fun zoomForRadius(r: Float): Float = (TARGET_SUBJECT_SPAN / (2f * r)).coerceIn(1.2f, 3.0f)
+
+    private fun radiusForBox(box: NormalizedBox): Float =
+        (max(box.right - box.left, box.bottom - box.top) * 0.5f).coerceIn(0.04f, 0.14f)
+
+    private fun buildBaseline(spots: List<Spot>): Baseline {
+        val fg = FloatArray(spots.size) { spots[it].figureGround }
+        val lc = FloatArray(spots.size) { spots[it].lightColor }
+        val sal = FloatArray(spots.size) { spots[it].saliency }
+        fg.sort(); lc.sort(); sal.sort()
+        return Baseline(
+            fgMedian = percentile(fg, 0.5f), fgSpread = spread(fg),
+            lcMedian = percentile(lc, 0.5f), lcSpread = spread(lc),
+            salMedian = percentile(sal, 0.5f), salSpread = spread(sal)
+        )
+    }
+
+    private fun spread(sorted: FloatArray): Float =
+        max(MIN_SPREAD, percentile(sorted, 0.80f) - percentile(sorted, 0.20f))
+
+    private fun percentile(sorted: FloatArray, p: Float): Float {
+        if (sorted.isEmpty()) return 0f
+        val idx = (p * (sorted.size - 1)).coerceIn(0f, (sorted.size - 1).toFloat())
+        val lo = idx.toInt()
+        val hi = min(lo + 1, sorted.size - 1)
+        val t = idx - lo
+        return sorted[lo] * (1f - t) + sorted[hi] * t
+    }
+
+    private fun rel(v: Float, median: Float, spread: Float): Float =
+        ((v - median) / spread).coerceIn(REL_MIN, REL_MAX)
 
     private fun elevationHeadline(ny: Float, fallback: String): String = when {
         ny < 0.34f -> "Tilt up · $fallback".replaceFirstChar { it.uppercase() }
@@ -260,14 +378,15 @@ object WholeFrameHunter {
         w: Int,
         h: Int,
         nx: Float,
-        ny: Float
+        ny: Float,
+        r: Float
     ): CenterSurroundMetrics {
         val cx = (nx * (w - 1)).toInt().coerceIn(2, w - 3)
         val cy = (ny * (h - 1)).toInt().coerceIn(2, h - 3)
-        val inRx = max(3, (w * 0.055f).toInt())
-        val inRy = max(3, (h * 0.055f).toInt())
-        val outRx = max(inRx + 3, (w * 0.145f).toInt())
-        val outRy = max(inRy + 3, (h * 0.145f).toInt())
+        val inRx = max(3, (w * r).toInt())
+        val inRy = max(3, (h * r).toInt())
+        val outRx = max(inRx + 3, (w * r * SURROUND_SCALE).toInt())
+        val outRy = max(inRy + 3, (h * r * SURROUND_SCALE).toInt())
 
         val ox0 = max(1, cx - outRx)
         val ox1 = min(w - 2, cx + outRx)
@@ -282,6 +401,7 @@ object WholeFrameHunter {
         var inEdgeSum = 0.0
         var inLumaSum = 0.0
         var inLumaSqSum = 0.0
+        var inClipped = 0
         var inCount = 0
 
         var outEdgeSum = 0.0
@@ -292,7 +412,8 @@ object WholeFrameHunter {
             val row = y * w
             val inY = y in iy0..iy1
             for (x in ox0..ox1 step 2) {
-                val lv = (luma[row + x].toInt() and 0xFF).toDouble()
+                val li = luma[row + x].toInt() and 0xFF
+                val lv = li.toDouble()
                 val gx = abs((luma[row + x + 1].toInt() and 0xFF) - (luma[row + x - 1].toInt() and 0xFF))
                 val gy = abs((luma[row + w + x].toInt() and 0xFF) - (luma[row - w + x].toInt() and 0xFF))
                 val edge = (gx + gy).toDouble()
@@ -300,6 +421,7 @@ object WholeFrameHunter {
                     inEdgeSum += edge
                     inLumaSum += lv
                     inLumaSqSum += lv * lv
+                    if (li >= 250 || li <= 6) inClipped++
                     inCount++
                 } else {
                     outEdgeSum += edge
@@ -325,10 +447,11 @@ object WholeFrameHunter {
         } else {
             0f
         }
+        val clipFraction = if (inCount > 0) inClipped.toFloat() / inCount else 0f
 
-        // Measure quiet-perimeter edge cut along the candidate crop boundary
-        val pRx = max(4, (w * 0.09f).toInt())
-        val pRy = max(4, (h * 0.08f).toInt())
+        // Edge energy along the crop boundary of the suggested framing: busy edges mean cut-off clutter.
+        val pRx = max(4, (w * r * 1.65f).toInt())
+        val pRy = max(4, (h * r * 1.45f).toInt())
         val px0 = max(1, cx - pRx)
         val px1 = min(w - 2, cx + pRx)
         val py0 = max(1, cy - pRy)
@@ -356,7 +479,8 @@ object WholeFrameHunter {
             lumaSeparation = lumaSep,
             perimeterCut = perimeterCut,
             tonalRichness = tonalRichness,
-            highlightPop = highlightPop
+            highlightPop = highlightPop,
+            clipFraction = clipFraction
         )
     }
 
@@ -365,14 +489,15 @@ object WholeFrameHunter {
         w: Int,
         h: Int,
         nx: Float,
-        ny: Float
+        ny: Float,
+        r: Float
     ): ColorMetrics {
         val cx = (nx * (w - 1)).toInt().coerceIn(1, w - 2)
         val cy = (ny * (h - 1)).toInt().coerceIn(1, h - 2)
-        val inRx = max(3, (w * 0.055f).toInt())
-        val inRy = max(3, (h * 0.055f).toInt())
-        val outRx = max(inRx + 3, (w * 0.145f).toInt())
-        val outRy = max(inRy + 3, (h * 0.145f).toInt())
+        val inRx = max(3, (w * r).toInt())
+        val inRy = max(3, (h * r).toInt())
+        val outRx = max(inRx + 3, (w * r * SURROUND_SCALE).toInt())
+        val outRy = max(inRy + 3, (h * r * SURROUND_SCALE).toInt())
 
         val ox0 = max(0, cx - outRx)
         val ox1 = min(w - 1, cx + outRx)
@@ -394,23 +519,23 @@ object WholeFrameHunter {
             val inY = y in iy0..iy1
             for (x in ox0..ox1 step 2) {
                 val p = argb[row + x]
-                val r = (p shr 16) and 0xFF
+                val rr = (p shr 16) and 0xFF
                 val g = (p shr 8) and 0xFF
                 val b = p and 0xFF
                 if (inY && x in ix0..ix1) {
-                    inR += r; inG += g; inB += b; inN++
-                    val mx = max(r, max(g, b))
-                    val mn = min(r, min(g, b))
+                    inR += rr; inG += g; inB += b; inN++
+                    val mx = max(rr, max(g, b))
+                    val mn = min(rr, min(g, b))
                     if (mx > 20) satSum += (mx - mn).toDouble() / mx.toDouble()
                     // Standard BT.601 YCrCb skin-tone cluster
-                    val yv = 0.299 * r + 0.587 * g + 0.114 * b
-                    val cb = 128.0 - 0.168736 * r - 0.331264 * g + 0.5 * b
-                    val cr = 128.0 + 0.5 * r - 0.418688 * g - 0.081312 * b
+                    val yv = 0.299 * rr + 0.587 * g + 0.114 * b
+                    val cb = 128.0 - 0.168736 * rr - 0.331264 * g + 0.5 * b
+                    val cr = 128.0 + 0.5 * rr - 0.418688 * g - 0.081312 * b
                     if (yv > 45.0 && cr in 135.0..178.0 && cb in 85.0..128.0) {
                         skinHits++
                     }
                 } else {
-                    outR += r; outG += g; outB += b; outN++
+                    outR += rr; outG += g; outB += b; outN++
                 }
             }
         }
