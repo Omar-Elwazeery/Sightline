@@ -130,12 +130,14 @@ class CompositionOverlayService : Service() {
             }
         )
         createNotificationChannel()
-        registerReceiver(
+        androidx.core.content.ContextCompat.registerReceiver(
+            this,
             screenReceiver,
             IntentFilter().apply {
                 addAction(Intent.ACTION_SCREEN_OFF)
                 addAction(Intent.ACTION_SCREEN_ON)
-            }
+            },
+            androidx.core.content.ContextCompat.RECEIVER_NOT_EXPORTED
         )
     }
 

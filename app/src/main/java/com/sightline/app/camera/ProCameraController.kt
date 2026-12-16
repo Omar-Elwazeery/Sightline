@@ -155,7 +155,8 @@ class ProCameraController(
     private var cachedUniversalStops: List<ZoomStop>? = null
     private var cachedBaseFocal35: Int = 24
     private var flashMode: Int = ImageCapture.FLASH_MODE_OFF
-    private var useHdrExtension: Boolean = true
+    // Vendor HDR extensions frequently break ImageAnalysis / custom GL surfaces on Samsung & OnePlus HALs.
+    private var useHdrExtension: Boolean = false
     private var rawDngRequested: Boolean = false
     private var isRawDngBound: Boolean = false
     private var captureAspect: CaptureAspect = CaptureAspect.RATIO_3_4
@@ -193,13 +194,21 @@ class ProCameraController(
         }
         val providerFuture = ProcessCameraProvider.getInstance(context)
         providerFuture.addListener({
-            val provider = providerFuture.get()
+            val provider = runCatching { providerFuture.get() }.onFailure { err ->
+                Log.e(TAG, "Failed to obtain ProcessCameraProvider", err)
+            }.getOrNull() ?: return@addListener
             cameraProvider = provider
-            val extFuture = ExtensionsManager.getInstanceAsync(context, provider)
-            extFuture.addListener({
-                extensionsManager = runCatching { extFuture.get() }.getOrNull()
+            val extFuture = runCatching {
+                ExtensionsManager.getInstanceAsync(context, provider)
+            }.getOrNull()
+            if (extFuture != null) {
+                extFuture.addListener({
+                    extensionsManager = runCatching { extFuture.get() }.getOrNull()
+                    bindUseCases()
+                }, mainExecutor)
+            } else {
                 bindUseCases()
-            }, mainExecutor)
+            }
         }, mainExecutor)
     }
 
@@ -254,7 +263,6 @@ class ProCameraController(
         pendingPostBindZoom = null
         manualShutterNs = null
         manualIso = null
-        useHdrExtension = true
         bindUseCases()
     }
 
@@ -503,8 +511,12 @@ class ProCameraController(
             CameraSelector.Builder().requireLensFacing(lensFacing).build()
         }
         val extMgr = extensionsManager
-        val hdrAvailable = targetStandaloneId == null && extMgr?.isExtensionAvailable(baseSelector, ExtensionMode.HDR) == true
-        val nightAvailable = targetStandaloneId == null && extMgr?.isExtensionAvailable(baseSelector, ExtensionMode.NIGHT) == true
+        val hdrAvailable = targetStandaloneId == null && runCatching {
+            extMgr?.isExtensionAvailable(baseSelector, ExtensionMode.HDR) == true
+        }.getOrDefault(false)
+        val nightAvailable = targetStandaloneId == null && runCatching {
+            extMgr?.isExtensionAvailable(baseSelector, ExtensionMode.NIGHT) == true
+        }.getOrDefault(false)
 
         val wantsManual = manualShutterNs != null || manualIso != null
         val rawSupportedOnBase = runCatching {
@@ -515,7 +527,9 @@ class ProCameraController(
         val useRawNow = rawDngRequested && rawSupportedOnBase
         val useHdrNow = useHdrExtension && hdrAvailable && !wantsManual && !useRawNow
         val finalSelector = if (useHdrNow) {
-            extMgr?.getExtensionEnabledCameraSelector(baseSelector, ExtensionMode.HDR) ?: baseSelector
+            runCatching {
+                extMgr?.getExtensionEnabledCameraSelector(baseSelector, ExtensionMode.HDR)
+            }.getOrNull() ?: baseSelector
         } else {
             baseSelector
         }
@@ -596,18 +610,38 @@ class ProCameraController(
             }
 
         provider.unbindAll()
+        var hdrBound = useHdrNow
+        var ultraHdrBound = ultraHdrCapable
         val boundCamera = runCatching {
             provider.bindToLifecycle(lifecycleOwner, finalSelector, preview, capture, analysis)
-        }.getOrElse {
+        }.getOrElse { primaryErr ->
+            Log.w(TAG, "Primary camera bind failed; falling back to standard JPEG pipeline", primaryErr)
             isRawDngBound = false
+            hdrBound = false
+            ultraHdrBound = false
+            runCatching { provider.unbindAll() }
+            val fallbackPreview = Preview.Builder()
+                .setResolutionSelector(ratio43)
+                .build()
+                .also { it.surfaceProvider = surfaceProvider }
             val fallbackCap = ImageCapture.Builder()
                 .setResolutionSelector(ratio43)
                 .setCaptureMode(ImageCapture.CAPTURE_MODE_MAXIMIZE_QUALITY)
                 .setFlashMode(flashMode)
                 .build()
             imageCapture = fallbackCap
-            provider.bindToLifecycle(lifecycleOwner, baseSelector, preview, fallbackCap, analysis)
-        }
+            runCatching {
+                provider.bindToLifecycle(lifecycleOwner, baseSelector, fallbackPreview, fallbackCap, analysis)
+            }.getOrElse { secondaryErr ->
+                Log.w(TAG, "3-stream fallback failed; binding Preview + ImageCapture only", secondaryErr)
+                runCatching { provider.unbindAll() }
+                runCatching {
+                    provider.bindToLifecycle(lifecycleOwner, baseSelector, fallbackPreview, fallbackCap)
+                }.onFailure { fatalErr ->
+                    Log.e(TAG, "Unable to bind any camera use cases", fatalErr)
+                }.getOrNull()
+            }
+        } ?: return
         camera = boundCamera
 
         val postZoom = pendingPostBindZoom
@@ -619,7 +653,7 @@ class ProCameraController(
             boundCamera.cameraControl.setZoomRatio(postZoom.coerceIn(minZ, maxZ))
         }
 
-        val caps = inspectCapabilities(boundCamera, useHdrNow, nightAvailable, ultraHdrCapable, rawSupportedOnBase, isRawDngBound)
+        val caps = inspectCapabilities(boundCamera, hdrBound, nightAvailable, ultraHdrBound, rawSupportedOnBase, isRawDngBound)
         currentCapabilities = caps
         onCapabilities(caps)
         if (wantsManual) {

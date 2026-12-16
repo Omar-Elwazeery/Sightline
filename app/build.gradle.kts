@@ -11,8 +11,8 @@ android {
         applicationId = "com.sightline.app"
         minSdk = 26
         targetSdk = 36
-        versionCode = 6
-        versionName = "2.1.3"
+        versionCode = 7
+        versionName = "2.1.4"
     }
 
     signingConfigs {
@@ -88,6 +88,9 @@ dependencies {
     implementation(libs.androidx.camera.lifecycle)
     implementation(libs.androidx.camera.view)
     implementation(libs.androidx.camera.extensions)
+    // Upgrade transitive WorkManager (pulled in by ML Kit at 2.7.0 / Room 2.2.5) for R8 Full Mode & Android 14-16 safety
+    implementation(libs.androidx.work.runtime.ktx)
+    implementation(libs.androidx.work.multiprocess)
 
     testImplementation(libs.junit)
 }
