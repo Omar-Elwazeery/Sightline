@@ -123,13 +123,17 @@ object WholeFrameHunter {
 
         val hasColor = argb.size >= width * height
         val saliency = saliencyMap ?: SaliencyMapExtractor.extract(luma, argb, width, height)
-        val hasFgMask = foregroundMask != null && maskWidth > 4 && maskHeight > 4 && foregroundMask.size >= maskWidth * maskHeight
+        val validFgMask = if (foregroundMask != null && maskWidth > 4 && maskHeight > 4 && foregroundMask.size >= maskWidth * maskHeight) {
+            foregroundMask
+        } else {
+            null
+        }
         // The selfie segmenter marks any near object as foreground, and skin-toned pixels also match
         // sand, wood and brick, so both only count when a face or person-type label confirms a human.
         val personEvidence = scene.faces.isNotEmpty() || SubjectLabelJudge.hasPersonEvidence(scene.labels)
 
         fun sampleFgMask(nx: Float, ny: Float, r: Float): Float {
-            if (!hasFgMask || foregroundMask == null) return 0f
+            if (validFgMask == null) return 0f
             val x0 = ((nx - r) * (maskWidth - 1)).toInt().coerceIn(0, maskWidth - 1)
             val x1 = ((nx + r) * (maskWidth - 1)).toInt().coerceIn(x0, maskWidth - 1)
             val y0 = ((ny - r) * (maskHeight - 1)).toInt().coerceIn(0, maskHeight - 1)
@@ -139,7 +143,7 @@ object WholeFrameHunter {
             for (y in y0..y1) {
                 val row = y * maskWidth
                 for (x in x0..x1) {
-                    sum += foregroundMask[row + x]
+                    sum += validFgMask[row + x]
                     cnt++
                 }
             }

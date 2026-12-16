@@ -24,7 +24,7 @@ jobs:
         uses: actions/checkout@v4
 
       - name: Set up JDK 21
-        uses: actions/setup-java@v4
+        uses: actions/setup-java@v5
         with:
           distribution: temurin
           java-version: '21'
@@ -54,18 +54,80 @@ jobs:
           chmod +x ./gradlew
           ./gradlew testDebugUnitTest assembleRelease --no-daemon
 
-      - name: Verify offline manifest (zero network permissions)
+      - name: Verify offline manifest & release APK integrity
         run: |
           MANIFEST="app/build/intermediates/merged_manifest/release/processReleaseMainManifest/AndroidManifest.xml"
-          if grep -q "android.permission.INTERNET" "$MANIFEST"; then
-            echo "ERROR: INTERNET permission leaked into release manifest!"
-            exit 1
-          fi
-          if grep -q "android.permission.ACCESS_NETWORK_STATE" "$MANIFEST"; then
-            echo "ERROR: ACCESS_NETWORK_STATE permission leaked into release manifest!"
-            exit 1
-          fi
-          echo "Verified: zero network permissions in merged release manifest."
+          for forbidden in "android.permission.INTERNET" "android.permission.ACCESS_NETWORK_STATE" "android:debuggable=\"true\"" "JobInfoSchedulerService" "AlarmManagerSchedulerBroadcastReceiver"; do
+            if grep -q "$forbidden" "$MANIFEST"; then
+              echo "ERROR: Forbidden entry leaked into release manifest: $forbidden"
+              exit 1
+            fi
+          done
+          echo "Verified: release manifest is non-debuggable and strictly offline."
+
+          APK="app/build/outputs/apk/release/app-release.apk"
+          DEXDUMP=$(find "${ANDROID_HOME:-/usr/local/lib/android/sdk}/build-tools" -name dexdump | sort -V | tail -n1)
+          python3 - "$APK" "$DEXDUMP" <<'PY'
+          import os, struct, subprocess, sys, tempfile, zipfile
+
+          apk, dexdump = sys.argv[1], sys.argv[2]
+          with open(apk, "rb") as f:
+              raw = f.read()
+
+          with zipfile.ZipFile(apk) as z:
+              # 1. Verify all arm64-v8a .so files are 16 KB aligned (ELF PT_LOAD + ZIP offset)
+              sos = [i for i in z.infolist() if i.filename.endswith(".so")]
+              assert sos, "No native libraries found in release APK"
+              for info in sos:
+                  assert info.compress_type == 0, f"{info.filename} must be uncompressed (STORED)"
+                  lh = info.header_offset
+                  fn_len, ex_len = struct.unpack_from("<HH", raw, lh + 26)
+                  data_off = lh + 30 + fn_len + ex_len
+                  assert data_off % 16384 == 0, f"{info.filename} ZIP offset {data_off} is not 16KB-aligned"
+                  data = z.read(info.filename)
+                  e_phoff = struct.unpack_from("<Q", data, 32)[0]
+                  e_phentsize, e_phnum = struct.unpack_from("<HH", data, 54)
+                  for idx in range(e_phnum):
+                      off = e_phoff + idx * e_phentsize
+                      p_type = struct.unpack_from("<I", data, off)[0]
+                      p_offset = struct.unpack_from("<Q", data, off + 8)[0]
+                      p_vaddr = struct.unpack_from("<Q", data, off + 16)[0]
+                      p_align = struct.unpack_from("<Q", data, off + 48)[0]
+                      if p_type == 1:
+                          assert p_align >= 0x4000 and (p_offset % 0x4000) == (p_vaddr % 0x4000), \
+                              f"{info.filename} PT_LOAD not 16KB aligned"
+              print(f"Verified {len(sos)} native .so libs are 16KB ELF & ZIP aligned.")
+
+              # 2. Verify R8 kept <init>() on WorkDatabase_Impl and all ML Kit ComponentRegistrars
+              if dexdump and os.path.exists(dexdump):
+                  required = [
+                      "Lcom/sightline/app/crash/CrashReporterInitProvider;",
+                      "Landroidx/work/impl/WorkDatabase_Impl;",
+                      "Lcom/google/mlkit/common/internal/CommonComponentRegistrar;",
+                      "Lcom/google/mlkit/vision/face/internal/FaceRegistrar;",
+                      "Lcom/google/mlkit/vision/objects/defaults/internal/DefaultObjectsRegistrar;",
+                      "Lcom/google/mlkit/vision/label/defaults/internal/BundledLabelRegistrar;",
+                      "Lcom/google/mlkit/vision/pose/internal/PoseRegistrar;",
+                      "Lcom/google/mlkit/vision/segmentation/internal/SegmentationRegistrar;",
+                  ]
+                  found_init = {cls: False for cls in required}
+                  with tempfile.TemporaryDirectory() as tmp:
+                      for name in [n for n in z.namelist() if n.endswith(".dex")]:
+                          dex_path = os.path.join(tmp, os.path.basename(name))
+                          with open(dex_path, "wb") as out:
+                              out.write(z.read(name))
+                          dump = subprocess.check_output([dexdump, dex_path], text=True, errors="ignore")
+                          cur = None
+                          for line in dump.splitlines():
+                              if "Class descriptor" in line:
+                                  q1, q2 = line.find("'"), line.rfind("'")
+                                  cur = line[q1+1:q2]
+                              elif cur in found_init and "name          : '<init>'" in line:
+                                  found_init[cur] = True
+                  missing = [k for k, v in found_init.items() if not v]
+                  assert not missing, f"R8 stripped <init>() from reflection-loaded classes: {missing}"
+                  print(f"Verified R8 preserved <init>() on all {len(required)} critical classes.")
+          PY
 
       - name: Resolve release tag & stage APKs
         id: meta

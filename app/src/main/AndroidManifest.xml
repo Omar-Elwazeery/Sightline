@@ -77,6 +77,13 @@
             </intent-filter>
         </service>
 
+        <!-- Install CrashReporter before ML Kit / App Startup / WorkManager ContentProviders -->
+        <provider
+            android:name=".crash.CrashReporterInitProvider"
+            android:authorities="${applicationId}.crashreporterinitprovider"
+            android:exported="false"
+            android:initOrder="2147483647" />
+
         <!-- Strictly 100% offline: remove transitive ML Kit / Google DataTransport uploaders -->
         <service
             android:name="com.google.android.datatransport.runtime.scheduling.jobscheduling.JobInfoSchedulerService"

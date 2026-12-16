@@ -242,8 +242,8 @@ class ScreenFrameCapturer(
 
             val pendingPin = OverlayStateHolder.consumePendingPin()
             val prevHuntNonce = lastSavedHuntNonce
-            val shouldSaveBeforeFrame = beforeScanDir != null &&
-                (state.pendingHuntNonce != prevHuntNonce || pendingPin != null)
+            val shouldSaveBeforeFrame =
+                state.pendingHuntNonce != prevHuntNonce || pendingPin != null
 
             val result = analyzer.analyze(
                 fullLuma = fullLuma,
@@ -257,8 +257,8 @@ class ScreenFrameCapturer(
                 capturePxPerDp = capturePxPerDp
             )
 
-            if (shouldSaveBeforeFrame) {
-                val saveDir = beforeScanDir ?: return
+            val saveDir = beforeScanDir
+            if (shouldSaveBeforeFrame && saveDir != null) {
                 lastSavedHuntNonce = state.pendingHuntNonce
                 runCatching {
                     val beforeFile = File(saveDir, "last_scan_before.jpg")

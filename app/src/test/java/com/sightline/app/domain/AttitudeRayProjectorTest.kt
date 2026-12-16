@@ -31,8 +31,9 @@ class AttitudeRayProjectorTest {
             assertEquals(pt.x, proj!!.point.x, 1e-3f)
             assertEquals(pt.y, proj.point.y, 1e-3f)
             assertNotNull(proj.box)
-            assertEquals(box.left, proj.box!!.left, 0.01f)
-            assertEquals(box.bottom, proj.box!!.bottom, 0.01f)
+            val projBox = proj.box!!
+            assertEquals(box.left, projBox.left, 0.01f)
+            assertEquals(box.bottom, projBox.bottom, 0.01f)
         }
     }
 
@@ -71,7 +72,8 @@ class AttitudeRayProjectorTest {
         )
         val zoomed = projector.project(AttitudeRayProjector.Quaternion.IDENTITY, h2, v2, 0)
         assertNotNull(zoomed?.box)
-        val zoomedW = zoomed!!.box!!.right - zoomed.box!!.left
+        val zoomedBox = zoomed!!.box!!
+        val zoomedW = zoomedBox.right - zoomedBox.left
         assertTrue("Expected 2x zoom to roughly double box width (was 0.20), got $zoomedW", zoomedW > 0.34f)
     }
 

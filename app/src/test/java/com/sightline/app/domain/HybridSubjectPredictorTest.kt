@@ -20,10 +20,12 @@ class HybridSubjectPredictorTest {
 
         val stepped = predictor.onGyroDelta(dx = 0.05f, dy = -0.04f, nowMs = 1016L)
         assertNotNull(stepped)
-        assertEquals(0.55f, stepped!!.point!!.x, 1e-4f)
-        assertEquals(0.46f, stepped.point!!.y, 1e-4f)
-        assertEquals(0.45f, stepped.box!!.left, 1e-4f)
-        assertEquals(0.36f, stepped.box!!.top, 1e-4f)
+        val steppedPt = stepped!!.point!!
+        val steppedBox = stepped.box!!
+        assertEquals(0.55f, steppedPt.x, 1e-4f)
+        assertEquals(0.46f, steppedPt.y, 1e-4f)
+        assertEquals(0.45f, steppedBox.left, 1e-4f)
+        assertEquals(0.36f, steppedBox.top, 1e-4f)
     }
 
     @Test
@@ -56,8 +58,9 @@ class HybridSubjectPredictorTest {
         )
         val midPan = predictor.onGyroDelta(dx = 0.08f, dy = -0.05f, nowMs = 3000L)
         assertNotNull(midPan)
-        assertEquals(0.58f, midPan!!.point!!.x, 1e-4f)
-        assertEquals(0.45f, midPan.point!!.y, 1e-4f)
+        val midPt = midPan!!.point!!
+        assertEquals(0.58f, midPt.x, 1e-4f)
+        assertEquals(0.45f, midPt.y, 1e-4f)
 
         assertNull(predictor.onGyroDelta(dx = 0.01f, dy = 0f, nowMs = 4600L))
     }
@@ -89,10 +92,12 @@ class HybridSubjectPredictorTest {
             isSteady = true,
             isDirectedTarget = true
         )
-        assertEquals(0.50f, jittered.point!!.x, 1e-5f)
-        assertEquals(0.50f, jittered.point!!.y, 1e-5f)
-        assertEquals(0.38f, jittered.box!!.left, 1e-5f)
-        assertEquals(0.64f, jittered.box!!.bottom, 1e-5f)
+        val jitteredPt = jittered.point!!
+        val jitteredBox = jittered.box!!
+        assertEquals(0.50f, jitteredPt.x, 1e-5f)
+        assertEquals(0.50f, jitteredPt.y, 1e-5f)
+        assertEquals(0.38f, jitteredBox.left, 1e-5f)
+        assertEquals(0.64f, jitteredBox.bottom, 1e-5f)
 
         // Zero gyro delta returns null (no redundant redraw)
         assertNull(predictor.onGyroDelta(0f, 0f, nowMs = 1136L))
