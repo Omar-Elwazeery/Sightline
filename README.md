@@ -1,71 +1,110 @@
-# Sightline — 100% Offline Photography Coach, Film Darkroom & Pro Cam
+<div align="center">
 
-**Sightline v2.1.4** is an **entirely offline** Android photography suite styled with a **Leica / Analog Film Editorial** darkroom aesthetic (`#090908` warm obsidian, film-amber `#E8A838`, editorial serif headings, tabular monospace EXIF telemetry, custom uniform-stroke vector icons, and precision 41-tick dial sliders).
+# Sightline
 
-Sightline floats over your stock OEM Camera so you keep **100% of native Xiaomi / GCam / Pixel HDR, Night Mode, and multi-lens ISP quality** — and pairs it with a unified **OpenGL ES 3.0 Offline Film Lab**, **EXIF-preserving gallery borders**, and an optional **CameraX Pro Cam**.
+### A photography coach that sits on top of your camera.
 
----
+Point your phone. Sightline tells you where to aim, how to frame, and when the shot is right.<br/>
+Then edit it like film — all on your phone, with no internet.
 
-## Strict 100% Offline Privacy
+[![Version](https://img.shields.io/badge/version-2.1.5-E8A838?style=flat-square)](https://github.com/Omar-Elwazeery/Sightline/releases/latest)
+![Android](https://img.shields.io/badge/Android-8.0%2B-3DDC84?style=flat-square&logo=android&logoColor=white)
+![Offline](https://img.shields.io/badge/works-100%25%20offline-090908?style=flat-square)
+![Kotlin](https://img.shields.io/badge/Kotlin-Jetpack%20Compose-7F52FF?style=flat-square&logo=kotlin&logoColor=white)
 
-- **Zero network permissions:** `android.permission.INTERNET` and `android.permission.ACCESS_NETWORK_STATE` are explicitly stripped via `tools:node="remove"` in [AndroidManifest.xml](app/src/main/AndroidManifest.xml) and automatically verified in CI on every release build.
-- No cloud proxy, no accounts, no telemetry, no analytics SDKs, and no Play Services model downloads — everything runs on-device in Airplane Mode.
+[**Download the latest APK**](https://github.com/Omar-Elwazeery/Sightline/releases/latest)
 
----
+<br/>
 
-## Screenshots
+<img src="docs/screenshots/01_coach_home.png" width="240" alt="Sightline home screen" />&nbsp;&nbsp;
+<img src="docs/screenshots/02_darkroom.png" width="240" alt="Darkroom photo editor" />&nbsp;&nbsp;
+<img src="docs/screenshots/04_pro_cam.png" width="240" alt="Pro Cam viewfinder" />
 
-| Coach Home | Darkroom Lab | Pro Cam (`3:4`) |
-| :---: | :---: | :---: |
-| <img src="docs/screenshots/01_coach_home.png" width="210" alt="Coach Home" /> | <img src="docs/screenshots/02_darkroom.png" width="210" alt="Darkroom Film Lab" /> | <img src="docs/screenshots/04_pro_cam.png" width="210" alt="Pro Cam 3:4 Viewfinder" /> |
-
----
-
-## What’s New in v2.1.0
-
-### Aim & Tracking
-- **Scan-once world lock:** After one scan, the target is anchored to the phone's attitude (`TYPE_GAME_ROTATION_VECTOR` quaternion via `AttitudeTracker` + `AttitudeRayProjector`), so the guide stays fixed in the world as you pan. ML Kit pauses while locked, which saves battery and stops jitter.
-- **`AimLockGate`:** A 250 ms dwell before locking, and release only past a 0.15 offset or 5.5° tilt, with a single haptic tick on lock. This fixes the Locked/Pan flicker.
-- **Smarter `Hunt`:** An Oklab saliency map (`SaliencyMapExtractor`) plus a selfie-segmentation boost. `Portrait` now requires a face or person label (`SubjectLabelJudge`).
-- **Unbiased multi-idea coach:** The coach offers several composition ideas instead of a single fixed suggestion. The Ghost HUD mode collapses the capsule into a minimal pill.
-
-### Zoom Policy (`AutoZoomPolicy`)
-- Uses an optical lens first, read from the phone's real lens list (universal multi-lens support).
-- An optional **`Crop`** zoom that only goes as far as the result stays at **≥ 3 MP** of the real capture resolution.
-- Otherwise it shows a clear *"Step closer (≈N×) · or tap 2×"* hint.
-
-### Pro Cam
-- **Pro Cam-first** home flow, with the UI split into components (`ProCameraComponents`, `ProCameraExposurePanel`, `ProCameraPoseStrip`).
-- **DNG RAW capture** (RAW+JPEG) with the DNG path kept in the recipe. Pro Cam and imported photos default to the **`RAW` (Original)** look.
-- Requests the display's highest refresh rate for a smoother viewfinder and overlay.
-- **See / Take fix:** Pro Cam scans save their own SEE frame and target box. The See vs. Take button is disabled when no scan frame exists.
-- Expanded pose catalog (22 poses) with scene-aware pose suggestions (`PoseSceneSuggester`).
-
-### Darkroom
-- **Colour grading wheel** (shadows / midtones / highlights) and Oklab-based look generation in `LutGenerator`.
-- DNG / RAW import in the gallery, and improved EXIF preservation.
+</div>
 
 ---
 
-## v2.0.0 Feature Set
+## Why Sightline?
 
-### 1. Next-Level Overlay Camera Coach
-- **60 Hz Gyro + ~2.2 FPS ZNCC Hybrid Tracking:** Smooth gyroscope inertial prediction fused with RGB + ZNCC visual anchors (`HybridSubjectPredictor` + `GyroMotionTracker`) that smoothly follows moving subjects over any stock camera app.
-- **Whole-Frame `Hunt` Mode:** Evaluates a `5×7` scene grid (faces, objects, contrast pop, chromatic saliency, and vanishing-point proximity) to lock onto the strongest composition and guide zoom + framing.
-- **`ManualFrame` (`Box`-to-Guide):** Draggable, pinch/corner-resizable yellow `#FFD60A` target box inside the active viewfinder bounds with optical zoom suggestions.
-- **Offline 33-Joint Body-Pose Coach:** Bundled on-device ML Kit Pose Detection (`18.0.0-beta5`) driving 12 vector pose silhouettes with torso-scale-invariant limb-angle scoring (real-time green/amber limb feedback).
-- **6 Shooting Modes & HUD Utilities:** `Auto`, `Portrait`, `Landscape` (`±1.5°` spirit horizon level), `Center`, `Object`, and `Pose`, controlled from a draggable 2-row **warm-obsidian HUD capsule** (`Hunt`, `Box`, `Next Pose`, `Lab`, `Grid`, `Frame`, `Pause`) plus a **Quick Settings Tile**.
+Your phone's own camera app already takes great photos — its HDR, Night Mode and multiple lenses are hard to beat. What it doesn't do is help you **compose** a good photo.
 
-### 2. Offline Darkroom (Visual Film Lab & Borders)
-- **Visual Contact-Sheet Gallery:** 2-column grid rendering live LUT-graded thumbnails, stock film codes, active borders, and non-destructive JSON recipe persistence (`filesDir/recipes/`). Supports picking from Gallery or sharing (`ACTION_SEND` `image/*`) straight from your camera/gallery.
-- **Unified OpenGL ES 3.0 Develop + Optical FX Pipeline (`GlLabRenderer`):**
-  - **16 Built-In `33×33×33` Film Looks + `.cube` Import:** `Original` (`RAW`), `Daylight 400` (`D400`), `Warm Gold` (`G200`), `Tungsten` (`800T`), `Soft Pastel` (`P160`), `Editorial` (`ED01`), `Crisp Clean` (`CLN`), `Dusk` (`DSK`), `Cine 500` (`C500`), `Honey` (`HNY`), `Sienna` (`SNA`), `Archive '74` (`A74`), `Chrome 100` (`E100`), `Bleach` (`BLC`), `Mono 400` (`M400`), and `Bright Mono` (`HP5`) — rendered as live photo swatches in the editor, plus custom Adobe `.cube` LUT import.
-  - **Precision Develop Controls:** 41-tick `PrecisionDialSlider` rulers (with double-tap reset) for Exposure, Contrast, Highlights, Shadows, Whites, Blacks, Temp, Tint, Vibrance, Saturation, and an 8-band **HSL Color Mixer**.
-  - **4-Channel Monotonic Tone Curves:** Fritsch-Carlson cubic Hermite spline editor across `RGB`, `R`, `G`, and `B`.
-  - **9 Optical & Analog FX:** Film Grain, Grain Size, Halation, Highlight Bloom, 35mm Back-Door **Light Leak**, Procedural **Dust & Scratches**, Directional **Motion Blur**, Chromatic Aberration, and Vignette.
-- **10 EXIF-Preserving Borders & Share Cards:** `None`, `White`, `Black`, `Paper` (rag fibers + deckled edge), `Mat` (museum bevel frame), `Specs` (serif model header + red dot divider + monospace EXIF telemetry), `Instant`, `Film`, `Negative` (horizontal 35mm sprockets & amber frame rebate), and `Date` (authentic glowing **7-segment LED matrix** date stamp) — with full EXIF metadata preservation and **"See vs. Take"** before/after comparison export.
+Sightline doesn't replace your camera. It floats a small coach **on top of it**, so you keep every bit of your phone's image quality and get a second pair of eyes on framing.
 
-### 3. Built-In Pro Rangefinder Cam (`Pro Cam`)
-- Runtime-gated optional `CAMERA` permission (Coach overlay and Darkroom work without it).
-- True **`3:4` WYSIWYG aspect-locked** OpenGL ES 3.0 live 3D LUT preview (`uCropScale` center-crop transform + unified `4:3` CameraX streams + upright `ImageAnalysis` rotation).
-- Multi-lens **optical zoom stops**, collapsible EV dial slider, `HDR` / `RAW` capability badges, tap-to-focus, `Hunt` (toggleable `Exit` / `1×` zoom reset), `Box`, `Pose`, Leica-style double-ring shutter button, and 1-tap Darkroom handoff.
+## Features
+
+### 🎯 Live framing coach
+- **Works over any camera app** — Pixel, Samsung, Xiaomi, GCam and others.
+- **Hunt** scans the whole scene and points you to the strongest shot.
+- **Box** lets you draw the frame you want, then guides you into it.
+- **Locks onto your target** — once it's found, the guide stays put as you move the phone.
+- **Zoom advice** — tells you which lens to switch to, or to step closer.
+- **Horizon level**, composition grids, and a gentle vibration when you're lined up.
+- Six modes: **Auto, Portrait, Landscape, Center, Object** and **Pose**.
+
+### 🧍 Pose coach
+- 22 ready-made poses, suggested to match the scene.
+- Tracks the person in frame and shows green / amber limbs as they get closer to the pose.
+
+### 🎞️ Darkroom — film-style editor
+- **16 film looks** (warm, cinematic, pastel, black & white and more), plus your own `.cube` LUTs.
+- Full controls: exposure, contrast, highlights, shadows, temperature, colour mixer, tone curves and colour grading wheels.
+- Analog effects: grain, halation, bloom, light leaks, dust & scratches, vignette.
+- **10 frames & borders** — including a camera-specs card and a retro date stamp.
+- Edits are non-destructive, and your photo's original camera info (EXIF) is kept.
+- Opens RAW (DNG) files and photos shared from your gallery.
+
+### 📷 Pro Cam (optional)
+- A built-in manual camera with a live film-look preview.
+- Lens switching, exposure dial, tap to focus, and **RAW + JPEG** capture.
+- One tap sends the shot to the Darkroom.
+
+## Private by design
+
+Sightline **cannot** connect to the internet — the network permission is removed from the app entirely, and every release is checked for this automatically.
+
+- No account, no sign-in
+- No ads, analytics or tracking
+- Nothing is uploaded — all processing happens on your phone
+- Works in Airplane Mode
+
+## Install
+
+1. Go to the [latest release](https://github.com/Omar-Elwazeery/Sightline/releases/latest) and download the APK.
+2. Open it on your phone and allow installing from your browser / file manager if asked.
+3. Launch Sightline and follow the setup steps.
+
+**Requirements:** Android 8.0 or newer, 64-bit (arm64) phone.
+
+### Permissions it asks for
+
+| Permission | Why |
+| --- | --- |
+| Display over other apps | To show the coach on top of your camera |
+| Screen capture | So the coach can see what your camera sees (stays on the phone) |
+| Notifications | To keep the coach running and let you stop it |
+| Photos | To open pictures in the Darkroom |
+| Camera | Only for Pro Cam — everything else works without it |
+
+## Build from source
+
+You'll need **Android Studio** (or JDK 17+) and the Android SDK.
+
+```bash
+git clone https://github.com/Omar-Elwazeery/Sightline.git
+cd Sightline
+./gradlew assembleDebug
+```
+
+The APK is written to `app/build/outputs/apk/debug/`. Run the tests with `./gradlew testDebugUnitTest`.
+
+Pushing a `v*` tag builds, tests and publishes a release on GitHub automatically.
+
+## Built with
+
+Kotlin · Jetpack Compose · CameraX · OpenGL ES 3.0 · on-device ML Kit (pose, faces, objects, segmentation)
+
+---
+
+<div align="center">
+Made by <a href="https://github.com/Omar-Elwazeery">Omar Elwazeery</a>
+</div>
