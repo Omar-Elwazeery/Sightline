@@ -71,7 +71,10 @@ import androidx.compose.ui.unit.IntSize
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.viewinterop.AndroidView
+import com.sightline.app.ai.SystemOnePhotoEngine
 import com.sightline.app.data.OverlayStateHolder
+import com.sightline.app.domain.AutoDevelopSuggestion
+import com.sightline.app.domain.PhotoScoreReport
 import androidx.compose.ui.draw.alpha
 import com.sightline.app.lab.BorderRenderer
 import com.sightline.app.lab.BorderStyle
@@ -96,6 +99,7 @@ import com.sightline.app.ui.icons.SightlineIcons
 import com.sightline.app.ui.theme.SightlineColors
 import com.sightline.app.ui.theme.SightlineTypography
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import java.io.File
@@ -141,6 +145,9 @@ fun LabEditorScreen(
     var lookSwatches by remember { mutableStateOf<Map<FilmLookPreset, ImageBitmap>>(emptyMap()) }
     var exifSummary by remember { mutableStateOf(ExifSummary()) }
     var activeLut by remember { mutableStateOf(LutGenerator.generateIdentity()) }
+    var scoreReport by remember { mutableStateOf<PhotoScoreReport?>(null) }
+    var beforeScore by remember { mutableStateOf<Int?>(null) }
+    var showCritiqueSheet by remember { mutableStateOf(false) }
 
     val renderer = remember(context) { GlLabRenderer(context) }
     var glViewRef by remember { mutableStateOf<GLSurfaceView?>(null) }
@@ -151,7 +158,13 @@ fun LabEditorScreen(
         onClose()
     }
 
-    BackHandler { saveAndClose() }
+    BackHandler {
+        if (showCritiqueSheet) {
+            showCritiqueSheet = false
+        } else {
+            saveAndClose()
+        }
+    }
 
     fun pushEdit(next: PhotoRecipe) {
         if (next == recipe) return
@@ -273,6 +286,68 @@ fun LabEditorScreen(
             ?.let { java.io.File(it).exists() } == true
     }
 
+    LaunchedEffect(previewBitmap, recipe.beforeFramePath) {
+        val bmp = previewBitmap ?: return@LaunchedEffect
+        val beforePath = recipe.beforeFramePath ?: OverlayStateHolder.state.value.beforeScanPath
+        val (report, prevScore) = withContext(Dispatchers.Default) {
+            val evaluated = SystemOnePhotoEngine.evaluateBitmap(bmp)
+            val bScore = beforePath?.let { path ->
+                val f = File(path)
+                if (f.exists()) {
+                    val bBmp = android.graphics.BitmapFactory.decodeFile(path)
+                    bBmp?.let {
+                        val s = SystemOnePhotoEngine.evaluateBitmap(it).overallScore
+                        it.recycle()
+                        s
+                    }
+                } else {
+                    null
+                }
+            }
+            evaluated to bScore
+        }
+        scoreReport = report
+        beforeScore = prevScore
+    }
+
+    LaunchedEffect(recipe.look, recipe.adjustments, activeLut) {
+        val bmp = previewBitmap ?: return@LaunchedEffect
+        if (scoreReport == null) return@LaunchedEffect
+        delay(420L)
+        val updated = withContext(Dispatchers.Default) {
+            val scale = 320f / kotlin.math.max(bmp.width, bmp.height).coerceAtLeast(1)
+            val sw = (bmp.width * scale).roundToInt().coerceAtLeast(32)
+            val sh = (bmp.height * scale).roundToInt().coerceAtLeast(32)
+            val thumb = Bitmap.createScaledBitmap(bmp, sw, sh, true)
+            val developed = CpuLabFallback.render(thumb, recipe, activeLut)
+            val res = SystemOnePhotoEngine.evaluateBitmap(developed)
+            if (developed !== thumb) developed.recycle()
+            if (thumb !== bmp) thumb.recycle()
+            res
+        }
+        scoreReport = updated
+    }
+
+    fun applyAutoDevelop(suggestion: AutoDevelopSuggestion) {
+        val preset = FilmLookPreset.fromId(suggestion.lookId)
+        val cur = recipe.adjustments
+        pushEdit(
+            recipe.copy(
+                look = preset,
+                customLutPath = null,
+                adjustments = cur.copy(
+                    lookIntensity = 0.85f,
+                    exposure = suggestion.exposure,
+                    contrast = suggestion.contrast,
+                    highlights = suggestion.highlights,
+                    shadows = suggestion.shadows,
+                    vibrance = suggestion.vibrance,
+                    sharpen = suggestion.sharpen
+                )
+            )
+        )
+    }
+
     fun exportPhoto(asSeeTakeCard: Boolean = false) {
         if (isExporting) return
         isExporting = true
@@ -290,7 +365,9 @@ fun LabEditorScreen(
                         afterShot = developed,
                         targetBox = recipe.beforeFrameBox
                             ?: OverlayStateHolder.state.value.activeManualFrame?.box
-                            ?: OverlayStateHolder.state.value.coaching.trackedBox
+                            ?: OverlayStateHolder.state.value.coaching.trackedBox,
+                        seeScore = beforeScore,
+                        takeScore = scoreReport?.overallScore
                     )
                     if (beforeBmp !== fullSrc) beforeBmp.recycle()
                     card
@@ -336,11 +413,14 @@ fun LabEditorScreen(
         }
     }
 
-    Column(
+    Box(
         modifier = Modifier
             .fillMaxSize()
             .background(SightlineColors.Obsidian)
             .safeDrawingPadding()
+    ) {
+    Column(
+        modifier = Modifier.fillMaxSize()
     ) {
         // Slim Top Toolbar with vector icons
         Row(
@@ -378,6 +458,34 @@ fun LabEditorScreen(
                         recipe = redoStack.removeAt(redoStack.lastIndex)
                     }
                 )
+                val currentScore = scoreReport?.overallScore
+                val pillAccent = if (currentScore != null) scoreAccentColor(currentScore) else SightlineColors.WarmStone
+                Row(
+                    modifier = Modifier
+                        .height(44.dp)
+                        .clip(RoundedCornerShape(22.dp))
+                        .background(SightlineColors.SurfaceMid)
+                        .border(
+                            1.dp,
+                            if (currentScore != null) pillAccent.copy(alpha = 0.55f) else SightlineColors.Hairline,
+                            RoundedCornerShape(22.dp)
+                        )
+                        .pressScaleClickable(enabled = scoreReport != null) { showCritiqueSheet = true }
+                        .padding(horizontal = 11.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(5.dp)
+                ) {
+                    Box(
+                        modifier = Modifier
+                            .size(6.dp)
+                            .clip(CircleShape)
+                            .background(pillAccent)
+                    )
+                    Text(
+                        text = if (currentScore != null) "$currentScore" else "…",
+                        style = SightlineTypography.monoMeta(12.5.sp, pillAccent, FontWeight.Bold)
+                    )
+                }
                 Row(
                     modifier = Modifier
                         .height(44.dp)
@@ -1283,6 +1391,17 @@ fun LabEditorScreen(
                 }
             }
         }
+    }
+
+    val activeReport = scoreReport
+    if (showCritiqueSheet && activeReport != null) {
+        LabCritiqueOverlay(
+            report = activeReport,
+            beforeScore = beforeScore,
+            onApplyAutoDevelop = ::applyAutoDevelop,
+            onDismiss = { showCritiqueSheet = false }
+        )
+    }
     }
 }
 

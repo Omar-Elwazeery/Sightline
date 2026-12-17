@@ -21,7 +21,9 @@ object SeeTakeCardRenderer {
         afterShot: Bitmap,
         targetBox: NormBox? = null,
         seeLabel: String = "SEE",
-        takeLabel: String = "TAKE"
+        takeLabel: String = "TAKE",
+        seeScore: Int? = null,
+        takeScore: Int? = null
     ): Bitmap {
         val cardW = 1440
         val cardH = 1080
@@ -70,8 +72,20 @@ object SeeTakeCardRenderer {
             typeface = Typeface.create(Typeface.SANS_SERIF, Typeface.BOLD)
             letterSpacing = 0.16f
         }
-        canvas.drawText(seeLabel, leftPanel.left, topPad - 24f, headerPaint)
-        canvas.drawText(takeLabel, rightPanel.left, topPad - 24f, headerPaint)
+        val seeTitle = if (seeScore != null) "$seeLabel · $seeScore" else seeLabel
+        val takeTitle = if (takeScore != null) "$takeLabel · $takeScore" else takeLabel
+        canvas.drawText(seeTitle, leftPanel.left, topPad - 24f, headerPaint)
+        canvas.drawText(takeTitle, rightPanel.left, topPad - 24f, headerPaint)
+
+        if (seeScore != null && takeScore != null && takeScore > seeScore) {
+            val deltaPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+                color = Color.parseColor("#34C759")
+                textSize = 26f
+                typeface = Typeface.create(Typeface.MONOSPACE, Typeface.BOLD)
+                textAlign = Paint.Align.RIGHT
+            }
+            canvas.drawText("+${takeScore - seeScore}", rightPanel.right, topPad - 24f, deltaPaint)
+        }
 
         val footerPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
             color = Color.parseColor("#8E8E93")

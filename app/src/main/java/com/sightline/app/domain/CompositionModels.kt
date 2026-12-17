@@ -45,7 +45,8 @@ data class HuntRecommendation(
     val box: NormBox,
     val suggestedZoomRatio: Float,
     val styleTag: String,
-    val headline: String
+    val headline: String,
+    val predictedScore: Int? = null
 )
 
 data class PoseSegmentFeedback(
@@ -77,7 +78,52 @@ data class CoachingInstruction(
     val horizonTargetY: Float? = null,
     val lockProgress: Float = 0f,
     val suggestedRule: CompositionRule = CompositionRule.RULE_OF_THIRDS,
-    val suggestedZoomRatio: Float? = null
+    val suggestedZoomRatio: Float? = null,
+    val shotScore: Int? = null,
+    val systemOneHint: String? = null
+)
+
+enum class DiagnosticKind {
+    STRENGTH,
+    FIX
+}
+
+data class PhotoDiagnostic(
+    val kind: DiagnosticKind,
+    val title: String,
+    val detail: String
+)
+
+data class PhotoSubScores(
+    val composition: Int,
+    val aesthetics: Int,
+    val lightAndColor: Int,
+    val technical: Int
+)
+
+data class AutoDevelopSuggestion(
+    val lookId: String,
+    val lookLabel: String,
+    val exposure: Float = 0f,
+    val contrast: Float = 0f,
+    val highlights: Float = 0f,
+    val shadows: Float = 0f,
+    val temperature: Float = 0f,
+    val vibrance: Float = 0f,
+    val sharpen: Float = 0f,
+    val summary: String = ""
+)
+
+data class PhotoScoreReport(
+    val overallScore: Int,
+    val tierLabel: String,
+    val confidence: Float,
+    val subScores: PhotoSubScores,
+    val bestRule: CompositionRule,
+    val salientBox: NormBox? = null,
+    val diagnostics: List<PhotoDiagnostic> = emptyList(),
+    val autoDevelop: AutoDevelopSuggestion? = null,
+    val isNeuralBacked: Boolean = false
 )
 
 /**

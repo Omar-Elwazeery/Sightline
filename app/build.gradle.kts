@@ -11,8 +11,8 @@ android {
         applicationId = "com.sightline.app"
         minSdk = 26
         targetSdk = 36
-        versionCode = 8
-        versionName = "2.1.5"
+        versionCode = 9
+        versionName = "2.2.0"
     }
 
     signingConfigs {
@@ -61,6 +61,11 @@ android {
             excludes += "/META-INF/{AL2.0,LGPL2.1}"
         }
     }
+
+    androidResources {
+        // Keep .tflite models uncompressed so LiteRT can mmap them directly with zero heap copy.
+        noCompress += "tflite"
+    }
 }
 
 dependencies {
@@ -88,6 +93,8 @@ dependencies {
     implementation(libs.androidx.camera.lifecycle)
     implementation(libs.androidx.camera.view)
     implementation(libs.androidx.camera.extensions)
+    // 16 KB page-aligned on-device LiteRT runtime for offline System-1 neural photo scoring
+    implementation(libs.google.litert)
     // Upgrade transitive WorkManager (pulled in by ML Kit at 2.7.0 / Room 2.2.5) for R8 Full Mode & Android 14-16 safety
     implementation(libs.androidx.work.runtime.ktx)
     implementation(libs.androidx.work.multiprocess)

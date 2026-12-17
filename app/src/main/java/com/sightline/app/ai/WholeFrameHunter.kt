@@ -115,7 +115,9 @@ object WholeFrameHunter {
         saliencyMap: SaliencyMap? = null,
         foregroundMask: FloatArray? = null,
         maskWidth: Int = 0,
-        maskHeight: Int = 0
+        maskHeight: Int = 0,
+        neuralSaliency: SalientSubjectMetrics? = null,
+        cropAestheticScorer: ((NormBox) -> Int?)? = null
     ): List<HuntRecommendation> {
         if (width < 24 || height < 24 || luma.size < width * height || maxCandidates <= 0) return emptyList()
         val geo = scene.geometry
@@ -190,6 +192,12 @@ object WholeFrameHunter {
             if (cx !in MIN_COORD..MAX_COORD || cy !in MIN_COORD..MAX_COORD) continue
             detectionSpots.add(measure(Source.FACE, cx, face.centerY, radiusForBox(face), face))
         }
+        val neuralBox = neuralSaliency?.primaryBox
+        if (neuralBox != null && neuralSaliency.separationScore >= 0.35f && neuralBox.area in 0.02f..0.60f) {
+            val cx = (neuralSaliency.centroid?.x ?: neuralBox.centerX).coerceIn(MIN_COORD, MAX_COORD)
+            val cy = (neuralSaliency.centroid?.y ?: neuralBox.centerY).coerceIn(MIN_COORD, MAX_COORD)
+            detectionSpots.add(measure(Source.OBJECT, cx, cy, radiusForBox(neuralBox), neuralBox))
+        }
 
         val baseline = buildBaseline(gridSpots)
 
@@ -205,19 +213,53 @@ object WholeFrameHunter {
         val best = sorted.firstOrNull()?.score ?: return emptyList()
         val runnerUpFloor = max(MIN_SCORE, best * RUNNER_UP_RATIO)
 
-        val picked = mutableListOf<HuntRecommendation>()
+        val poolLimit = if (cropAestheticScorer != null) maxCandidates + 2 else maxCandidates
+        val picked = mutableListOf<ScoredCandidate>()
         for (cand in sorted) {
             if (picked.isNotEmpty() && cand.score < runnerUpFloor) break
             val pt = cand.rec.subjectPoint
             val tooClose = picked.any { prev ->
-                hypot((pt.x - prev.subjectPoint.x).toDouble(), (pt.y - prev.subjectPoint.y).toDouble()).toFloat() < MIN_CANDIDATE_DIST
+                hypot((pt.x - prev.rec.subjectPoint.x).toDouble(), (pt.y - prev.rec.subjectPoint.y).toDouble()).toFloat() < MIN_CANDIDATE_DIST
             }
             if (!tooClose) {
-                picked.add(cand.rec)
-                if (picked.size >= maxCandidates) break
+                picked.add(cand)
+                if (picked.size >= poolLimit) break
             }
         }
-        return picked
+
+        if (cropAestheticScorer == null) {
+            return picked.take(maxCandidates).map { it.rec }
+        }
+
+        // 5. Re-rank top spatially diverse framing windows through System-1 NIMA Aesthetic.
+        val reranked = picked.map { cand ->
+            val cropWindow = framingWindowFor(cand.rec)
+            val aesScore = cropAestheticScorer(cropWindow)
+            if (aesScore != null) {
+                val fused = cand.score * 0.58f + (aesScore / 100f) * 1.45f
+                val geomHint = (cand.score / max(0.8f, best) * 86f).coerceIn(52f, 94f)
+                val finalPredicted = (aesScore * 0.65f + geomHint * 0.35f).toInt().coerceIn(30, 98)
+                ScoredCandidate(fused, cand.rec.copy(predictedScore = finalPredicted))
+            } else {
+                cand
+            }
+        }.sortedByDescending { it.score }
+
+        return reranked.take(maxCandidates).map { it.rec }
+    }
+
+    private fun framingWindowFor(rec: HuntRecommendation): NormBox {
+        val zoom = rec.suggestedZoomRatio.coerceIn(1.1f, 3.0f)
+        val halfW = (0.5f / zoom).coerceIn(0.16f, 0.48f)
+        val halfH = (0.5f / zoom).coerceIn(0.16f, 0.48f)
+        val cx = rec.subjectPoint.x.coerceIn(halfW, 1f - halfW)
+        val cy = rec.subjectPoint.y.coerceIn(halfH, 1f - halfH)
+        return NormBox(
+            left = (cx - halfW).coerceIn(0f, 1f),
+            top = (cy - halfH).coerceIn(0f, 1f),
+            right = (cx + halfW).coerceIn(0f, 1f),
+            bottom = (cy + halfH).coerceIn(0f, 1f)
+        )
     }
 
     private fun scoreSpot(

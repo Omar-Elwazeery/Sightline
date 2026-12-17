@@ -66,7 +66,8 @@ class FloatingControlPillView(
         val activePoseId: String?,
         val ghostMode: Boolean,
         val showXPanMatte: Boolean,
-        val isHorizonLevel: Boolean
+        val isHorizonLevel: Boolean,
+        val lockedShotScore: Int?
     )
 
     private val density = resources.displayMetrics.density
@@ -378,7 +379,8 @@ class FloatingControlPillView(
             activePoseId = state.activePoseId,
             ghostMode = state.ghostMode,
             showXPanMatte = state.showXPanMatte,
-            isHorizonLevel = state.isHorizonLevel
+            isHorizonLevel = state.isHorizonLevel,
+            lockedShotScore = if (coaching.status == CoachStatus.LOCKED) coaching.shotScore else null
         )
         if (snapshot == lastSnapshot) return
         val prevGhost = lastGhostMode
@@ -439,7 +441,11 @@ class FloatingControlPillView(
                     val isLocked = coaching.status == CoachStatus.LOCKED
                     mainCapsuleDrawable.setStroke(dp(1), if (isLocked) COLOR_BORDER_GREEN else COLOR_BORDER_AMBER)
                     statusDotDrawable.setColor(if (isLocked) COLOR_LOCK_GREEN else COLOR_AMBER)
-                    headlineText.text = coaching.headline
+                    headlineText.text = if (isLocked && coaching.shotScore != null) {
+                        "${coaching.headline} · ${coaching.shotScore}"
+                    } else {
+                        coaching.headline
+                    }
                     headlineText.setTextColor(if (isLocked) COLOR_LOCK_GREEN else COLOR_IVORY)
                     pickButton.text = "× Pin"
                     pickButton.setTextColor(COLOR_OBSIDIAN)
@@ -461,7 +467,11 @@ class FloatingControlPillView(
                         }
                     )
                     statusDotDrawable.setColor(dotColor)
-                    headlineText.text = coaching.headline
+                    headlineText.text = if (isLocked && coaching.shotScore != null) {
+                        "${coaching.headline} · ${coaching.shotScore}"
+                    } else {
+                        coaching.headline
+                    }
                     headlineText.setTextColor(if (isLocked) COLOR_LOCK_GREEN else COLOR_IVORY)
                     pickButton.text = "◎"
                     pickButton.setTextColor(COLOR_STONE)

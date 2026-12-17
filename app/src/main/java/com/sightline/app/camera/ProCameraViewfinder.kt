@@ -293,6 +293,25 @@ internal fun ProCameraViewfinderStage(
                         style = SightlineTypography.monoMeta(10.sp, SightlineColors.FilmAmber, FontWeight.SemiBold)
                     )
                 }
+            } else if (coaching.systemOneHint != null &&
+                coaching.status != com.sightline.app.domain.CoachStatus.LOCKED &&
+                !isScrubbingZoom &&
+                countdownRemaining == 0
+            ) {
+                Box(
+                    modifier = Modifier
+                        .align(Alignment.TopEnd)
+                        .padding(10.dp)
+                        .clip(RoundedCornerShape(50))
+                        .background(Color(0xC0090908))
+                        .border(1.dp, SightlineColors.FilmAmber.copy(alpha = 0.45f), RoundedCornerShape(50))
+                        .padding(horizontal = 10.dp, vertical = 5.dp)
+                ) {
+                    Text(
+                        text = coaching.systemOneHint,
+                        style = SightlineTypography.monoMeta(9.5.sp, SightlineColors.FilmAmber, FontWeight.Medium)
+                    )
+                }
             }
 
             if (coaching.isSubjectPinned && !isHuntActive && activeManualFrame == null && countdownRemaining == 0) {
@@ -313,22 +332,31 @@ internal fun ProCameraViewfinderStage(
                 }
             }
 
-            if (isHuntActive && huntCandidates.size > 1 && !isScrubbingZoom && countdownRemaining == 0) {
+            if (isHuntActive && huntCandidates.isNotEmpty() && !isScrubbingZoom && countdownRemaining == 0) {
                 val curIdea = huntCandidates[activeHuntIndex.coerceIn(0, huntCandidates.lastIndex)]
-                Box(
-                    modifier = Modifier
-                        .align(Alignment.BottomCenter)
-                        .padding(bottom = if (coaching.suggestedZoomRatio != null) 44.dp else 14.dp)
-                        .clip(RoundedCornerShape(50))
-                        .background(Color(0xD8090908))
-                        .border(1.dp, SightlineColors.FilmAmber.copy(alpha = 0.65f), RoundedCornerShape(50))
-                        .pressScaleClickable(onClick = onCycleHuntIdea)
-                        .padding(horizontal = 13.dp, vertical = 6.dp)
-                ) {
-                    Text(
-                        text = "Idea ${activeHuntIndex + 1}/${huntCandidates.size} · ${curIdea.styleTag} ↻",
-                        style = SightlineTypography.monoMeta(10.5.sp, SightlineColors.FilmAmber, FontWeight.Bold)
-                    )
+                val canCycle = huntCandidates.size > 1
+                val scorePart = curIdea.predictedScore?.let { " · $it" } ?: ""
+                val label = if (canCycle) {
+                    "Idea ${activeHuntIndex + 1}/${huntCandidates.size} · ${curIdea.styleTag}$scorePart ↻"
+                } else {
+                    "${curIdea.styleTag}$scorePart"
+                }
+                if (canCycle || curIdea.predictedScore != null) {
+                    Box(
+                        modifier = Modifier
+                            .align(Alignment.BottomCenter)
+                            .padding(bottom = if (coaching.suggestedZoomRatio != null) 44.dp else 14.dp)
+                            .clip(RoundedCornerShape(50))
+                            .background(Color(0xD8090908))
+                            .border(1.dp, SightlineColors.FilmAmber.copy(alpha = 0.65f), RoundedCornerShape(50))
+                            .pressScaleClickable(enabled = canCycle, onClick = onCycleHuntIdea)
+                            .padding(horizontal = 13.dp, vertical = 6.dp)
+                    ) {
+                        Text(
+                            text = label,
+                            style = SightlineTypography.monoMeta(10.5.sp, SightlineColors.FilmAmber, FontWeight.Bold)
+                        )
+                    }
                 }
             }
 

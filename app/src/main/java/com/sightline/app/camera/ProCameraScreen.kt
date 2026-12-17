@@ -565,7 +565,13 @@ fun ProCameraScreen(
                             )
                         }
                     }
-                    if (coaching.status != status || coaching.headline != headline || !coaching.isSubjectPinned) {
+                    val activeIdeaScore = if (isHuntActive) {
+                        huntCandidates.getOrNull(activeHuntIndex)?.predictedScore
+                    } else {
+                        null
+                    }
+                    val resolvedScore = activeIdeaScore ?: coaching.shotScore
+                    if (coaching.status != status || coaching.headline != headline || !coaching.isSubjectPinned || coaching.shotScore != resolvedScore) {
                         coaching = CoachingInstruction(
                             status = status,
                             headline = headline,
@@ -576,7 +582,8 @@ fun ProCameraScreen(
                             isSubjectPinned = true,
                             lockProgress = if (status == CoachStatus.LOCKED) 1f else progress,
                             suggestedRule = CompositionRule.CENTER_SYMMETRY,
-                            suggestedZoomRatio = if (autoZoomCompleted) null else zoomDecision.targetRatioOrNull()
+                            suggestedZoomRatio = if (autoZoomCompleted) null else zoomDecision.targetRatioOrNull(),
+                            shotScore = resolvedScore
                         )
                     }
                     if (pendingAutoZoom && status == CoachStatus.LOCKED) {

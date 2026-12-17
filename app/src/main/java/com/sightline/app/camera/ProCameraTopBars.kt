@@ -86,8 +86,23 @@ internal fun ProCameraTopInstrumentBar(
                     fontSize = 12.sp,
                     fontWeight = FontWeight.Medium,
                     maxLines = 1,
-                    overflow = TextOverflow.Ellipsis
+                    overflow = TextOverflow.Ellipsis,
+                    modifier = Modifier.weight(1f, fill = false)
                 )
+                if (coaching.status == CoachStatus.LOCKED && coaching.shotScore != null) {
+                    Text(
+                        text = "${coaching.shotScore}",
+                        style = SightlineTypography.monoMeta(
+                            size = 11.sp,
+                            color = SightlineColors.Obsidian,
+                            weight = FontWeight.Bold
+                        ),
+                        modifier = Modifier
+                            .clip(RoundedCornerShape(10.dp))
+                            .background(SightlineColors.LockGreen)
+                            .padding(horizontal = 6.dp, vertical = 1.dp)
+                    )
+                }
             }
         }
 

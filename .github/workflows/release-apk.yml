@@ -98,7 +98,24 @@ jobs:
                               f"{info.filename} PT_LOAD not 16KB aligned"
               print(f"Verified {len(sos)} native .so libs are 16KB ELF & ZIP aligned.")
 
-              # 2. Verify R8 kept <init>() on WorkDatabase_Impl and all ML Kit ComponentRegistrars
+              # 1b. Verify bundled LiteRT runtime & uncompressed System-1 .tflite models
+              so_names = {i.filename for i in sos}
+              assert "lib/arm64-v8a/libtensorflowlite_jni.so" in so_names, \
+                  "LiteRT native library libtensorflowlite_jni.so missing from release APK"
+              required_models = [
+                  "assets/models/nima_aesthetic_fp16.tflite",
+                  "assets/models/nima_technical_fp16.tflite",
+                  "assets/models/u2netp.tflite",
+              ]
+              for m in required_models:
+                  assert m in z.namelist(), f"Missing bundled System-1 model: {m}"
+                  minfo = z.getinfo(m)
+                  assert minfo.compress_type == 0, f"{m} must be uncompressed (STORED) for mmap"
+                  hdr = z.read(m)[:8]
+                  assert hdr[4:8] == b"TFL3", f"{m} invalid TFLite header: {hdr!r}"
+              print(f"Verified {len(required_models)} uncompressed System-1 .tflite models & LiteRT JNI.")
+
+              # 2. Verify R8 kept <init>() on WorkDatabase_Impl, ML Kit ComponentRegistrars, and LiteRT JNI
               if dexdump and os.path.exists(dexdump):
                   required = [
                       "Lcom/sightline/app/crash/CrashReporterInitProvider;",
@@ -109,6 +126,7 @@ jobs:
                       "Lcom/google/mlkit/vision/label/defaults/internal/BundledLabelRegistrar;",
                       "Lcom/google/mlkit/vision/pose/internal/PoseRegistrar;",
                       "Lcom/google/mlkit/vision/segmentation/internal/SegmentationRegistrar;",
+                      "Lorg/tensorflow/lite/NativeInterpreterWrapper;",
                   ]
                   found_init = {cls: False for cls in required}
                   with tempfile.TemporaryDirectory() as tmp:
