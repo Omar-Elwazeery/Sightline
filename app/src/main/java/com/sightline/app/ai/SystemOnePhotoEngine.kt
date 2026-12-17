@@ -1,6 +1,9 @@
 package com.sightline.app.ai
 
 import android.graphics.Bitmap
+import com.google.mlkit.vision.common.InputImage
+import com.google.mlkit.vision.face.FaceDetection
+import com.google.mlkit.vision.face.FaceDetectorOptions
 import com.sightline.app.domain.AutoDevelopSuggestion
 import com.sightline.app.domain.CompositionRule
 import com.sightline.app.domain.DiagnosticKind
@@ -9,6 +12,8 @@ import com.sightline.app.domain.NormPoint
 import com.sightline.app.domain.PhotoDiagnostic
 import com.sightline.app.domain.PhotoScoreReport
 import com.sightline.app.domain.PhotoSubScores
+import java.util.concurrent.CountDownLatch
+import java.util.concurrent.TimeUnit
 import kotlin.math.abs
 import kotlin.math.exp
 import kotlin.math.hypot
@@ -60,6 +65,7 @@ object SystemOnePhotoEngine {
         val scaled = downscaleForAnalysis(bitmap, maxEdge = 360)
         val w = scaled.width
         val h = scaled.height
+        val detectedFaces = faces.ifEmpty { detectFacesOffline(scaled, w, h) }
         val argb = IntArray(w * h)
         scaled.getPixels(argb, 0, w, 0, 0, w, h)
         if (scaled !== bitmap) scaled.recycle()
@@ -87,7 +93,7 @@ object SystemOnePhotoEngine {
             val fallback = SaliencyMapExtractor.extract(luma, argb, w, h)
             SalientSubjectExtractor.extract(fallback.values, fallback.width, fallback.height)
         }
-        val subjectBox = faces.firstOrNull() ?: salientMetrics.primaryBox ?: objects.firstOrNull()
+        val subjectBox = detectedFaces.firstOrNull() ?: salientMetrics.primaryBox ?: objects.firstOrNull()
         val lightStats = measureLightAndColor(luma, argb, w, h, subjectBox)
 
         return scoreFromSignals(
@@ -97,9 +103,38 @@ object SystemOnePhotoEngine {
             geometry = geometry,
             light = lightStats,
             horizonTiltDegrees = horizonTiltDegrees,
-            faces = faces,
+            faces = detectedFaces,
             objects = objects
         )
+    }
+
+    private fun detectFacesOffline(bitmap: Bitmap, w: Int, h: Int): List<NormalizedBox> {
+        return runCatching {
+            val opts = FaceDetectorOptions.Builder()
+                .setPerformanceMode(FaceDetectorOptions.PERFORMANCE_MODE_FAST)
+                .setClassificationMode(FaceDetectorOptions.CLASSIFICATION_MODE_NONE)
+                .setLandmarkMode(FaceDetectorOptions.LANDMARK_MODE_NONE)
+                .build()
+            val detector = FaceDetection.getClient(opts)
+            var found = emptyList<NormalizedBox>()
+            val latch = CountDownLatch(1)
+            detector.process(InputImage.fromBitmap(bitmap, 0))
+                .addOnSuccessListener { list ->
+                    found = list.map { face ->
+                        val b = face.boundingBox
+                        NormalizedBox(
+                            left = (b.left.toFloat() / max(1, w)).coerceIn(0f, 1f),
+                            top = (b.top.toFloat() / max(1, h)).coerceIn(0f, 1f),
+                            right = (b.right.toFloat() / max(1, w)).coerceIn(0f, 1f),
+                            bottom = (b.bottom.toFloat() / max(1, h)).coerceIn(0f, 1f)
+                        )
+                    }
+                }
+                .addOnCompleteListener { latch.countDown() }
+            latch.await(260L, TimeUnit.MILLISECONDS)
+            detector.close()
+            found
+        }.getOrDefault(emptyList())
     }
 
     /**

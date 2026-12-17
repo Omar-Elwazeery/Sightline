@@ -458,34 +458,6 @@ fun LabEditorScreen(
                         recipe = redoStack.removeAt(redoStack.lastIndex)
                     }
                 )
-                val currentScore = scoreReport?.overallScore
-                val pillAccent = if (currentScore != null) scoreAccentColor(currentScore) else SightlineColors.WarmStone
-                Row(
-                    modifier = Modifier
-                        .height(44.dp)
-                        .clip(RoundedCornerShape(22.dp))
-                        .background(SightlineColors.SurfaceMid)
-                        .border(
-                            1.dp,
-                            if (currentScore != null) pillAccent.copy(alpha = 0.55f) else SightlineColors.Hairline,
-                            RoundedCornerShape(22.dp)
-                        )
-                        .pressScaleClickable(enabled = scoreReport != null) { showCritiqueSheet = true }
-                        .padding(horizontal = 11.dp),
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(5.dp)
-                ) {
-                    Box(
-                        modifier = Modifier
-                            .size(6.dp)
-                            .clip(CircleShape)
-                            .background(pillAccent)
-                    )
-                    Text(
-                        text = if (currentScore != null) "$currentScore" else "…",
-                        style = SightlineTypography.monoMeta(12.5.sp, pillAccent, FontWeight.Bold)
-                    )
-                }
                 Row(
                     modifier = Modifier
                         .height(44.dp)
@@ -527,6 +499,101 @@ fun LabEditorScreen(
                         fontSize = 13.sp,
                         fontWeight = FontWeight.SemiBold,
                         color = if (isExporting) SightlineColors.WarmStone else SightlineColors.Obsidian
+                    )
+                }
+            }
+        }
+
+        // Visible Post-Shot System-1 Critique & 1-Tap Auto-Fix Strip
+        val stripReport = scoreReport
+        val stripAccent = if (stripReport != null) scoreAccentColor(stripReport.overallScore) else SightlineColors.WarmStone
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = 14.dp, vertical = 2.dp)
+                .clip(RoundedCornerShape(14.dp))
+                .background(SightlineColors.SurfaceLow)
+                .border(
+                    1.dp,
+                    if (stripReport != null) stripAccent.copy(alpha = 0.35f) else SightlineColors.Hairline,
+                    RoundedCornerShape(14.dp)
+                )
+                .pressScaleClickable(enabled = stripReport != null) { showCritiqueSheet = true }
+                .padding(horizontal = 11.dp, vertical = 7.dp),
+            horizontalArrangement = Arrangement.SpaceBetween,
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            Row(
+                modifier = Modifier
+                    .weight(1f)
+                    .padding(end = 8.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(8.dp)
+            ) {
+                Box(
+                    modifier = Modifier
+                        .clip(RoundedCornerShape(9.dp))
+                        .background(stripAccent.copy(alpha = 0.16f))
+                        .padding(horizontal = 8.dp, vertical = 3.dp)
+                ) {
+                    Text(
+                        text = if (stripReport != null) "${stripReport.overallScore}/100" else "AI…",
+                        style = SightlineTypography.monoMeta(11.sp, stripAccent, FontWeight.Bold)
+                    )
+                }
+                val topNote = stripReport?.diagnostics?.firstOrNull()?.title
+                val deltaTag = if (stripReport != null && beforeScore != null) {
+                    val d = stripReport.overallScore - beforeScore!!
+                    if (d > 0) " · +$d vs Scan" else ""
+                } else {
+                    ""
+                }
+                Text(
+                    text = when {
+                        stripReport == null -> "Scoring composition, light & sharpness…"
+                        topNote != null -> "${stripReport.tierLabel}$deltaTag · $topNote"
+                        else -> "${stripReport.tierLabel}$deltaTag · Tap for critique"
+                    },
+                    fontSize = 11.5.sp,
+                    color = SightlineColors.Ivory,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis
+                )
+            }
+
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(6.dp)
+            ) {
+                val quickAuto = stripReport?.autoDevelop
+                if (quickAuto != null) {
+                    Row(
+                        modifier = Modifier
+                            .clip(RoundedCornerShape(12.dp))
+                            .background(SightlineColors.FilmAmber)
+                            .pressScaleClickable { applyAutoDevelop(quickAuto) }
+                            .padding(horizontal = 9.dp, vertical = 4.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(3.dp)
+                    ) {
+                        Icon(
+                            imageVector = SightlineIcons.Sparkles,
+                            contentDescription = "Auto-Fix",
+                            tint = SightlineColors.Obsidian,
+                            modifier = Modifier.size(11.dp)
+                        )
+                        Text(
+                            text = "Auto-Fix",
+                            fontSize = 11.sp,
+                            fontWeight = FontWeight.SemiBold,
+                            color = SightlineColors.Obsidian
+                        )
+                    }
+                }
+                if (stripReport != null) {
+                    Text(
+                        text = "Details ›",
+                        style = SightlineTypography.monoMeta(10.sp, SightlineColors.WarmStone, FontWeight.SemiBold)
                     )
                 }
             }

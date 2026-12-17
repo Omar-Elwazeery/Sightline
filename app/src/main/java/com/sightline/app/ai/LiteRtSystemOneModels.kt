@@ -108,6 +108,16 @@ object LiteRtSystemOneModels {
     fun isInitialized(): Boolean = appContext != null
 
     /**
+     * Pre-loads NIMA Aesthetic on a background thread so the first live frame or Hunt never stalls.
+     */
+    fun warmUpAesthetic() {
+        val ctx = appContext ?: return
+        synchronized(nimaLock) {
+            ensureAesthetic(ctx)
+        }
+    }
+
+    /**
      * Runs NIMA Aesthetic (and optionally NIMA Technical) on an upright ARGB pixel buffer,
      * reusing a single 224x224 normalized input buffer across both models.
      */
@@ -299,7 +309,7 @@ object LiteRtSystemOneModels {
         return runCatching {
             val mapped = loadModelBuffer(ctx, assetPath)
             val opts = Interpreter.Options().apply {
-                setNumThreads(2)
+                setNumThreads(4)
                 setUseXNNPACK(true)
             }
             Interpreter(mapped, opts)

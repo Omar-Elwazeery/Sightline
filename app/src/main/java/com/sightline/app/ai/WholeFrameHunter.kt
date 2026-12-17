@@ -213,7 +213,7 @@ object WholeFrameHunter {
         val best = sorted.firstOrNull()?.score ?: return emptyList()
         val runnerUpFloor = max(MIN_SCORE, best * RUNNER_UP_RATIO)
 
-        val poolLimit = if (cropAestheticScorer != null) maxCandidates + 2 else maxCandidates
+        val poolLimit = maxCandidates
         val picked = mutableListOf<ScoredCandidate>()
         for (cand in sorted) {
             if (picked.isNotEmpty() && cand.score < runnerUpFloor) break

@@ -100,6 +100,12 @@ class OverlayPreferences(context: Context) {
         prefs.edit().putBoolean(KEY_XPAN_MATTE, enabled).apply()
     }
 
+    fun hasSeenOnboarding(): Boolean = prefs.getBoolean(KEY_ONBOARDING_SEEN, false)
+
+    fun setHasSeenOnboarding(seen: Boolean) {
+        prefs.edit().putBoolean(KEY_ONBOARDING_SEEN, seen).apply()
+    }
+
     fun loadPillPosition(rot: Int): Pair<Float, Float>? {
         val norm = OrientationMath.normalizeQuarterRotation(rot)
         val x = prefs.getFloat(pillXKey(norm), -1f)
@@ -135,5 +141,6 @@ class OverlayPreferences(context: Context) {
         private const val KEY_GHOST_MODE = "ghost_mode"
         private const val KEY_CROP_ZOOM = "pro_cam_crop_zoom"
         private const val KEY_XPAN_MATTE = "show_xpan_matte"
+        private const val KEY_ONBOARDING_SEEN = "has_seen_onboarding_v22"
     }
 }

@@ -38,7 +38,10 @@ import com.sightline.app.domain.PoseJoint
 import com.sightline.app.domain.PoseMatchResult
 import com.sightline.app.domain.ViewfinderBounds
 import java.util.concurrent.CountDownLatch
+import java.util.concurrent.ExecutorService
+import java.util.concurrent.Executors
 import java.util.concurrent.TimeUnit
+import java.util.concurrent.atomic.AtomicBoolean
 import kotlin.math.max
 
 data class AnalysisOutput(
@@ -85,9 +88,11 @@ class SceneAnalyzer {
     private var rotPixelsBuf: IntArray = IntArray(0)
     private var frameCounter: Int = 0
     private var cachedLabels: List<ImageLabel> = emptyList()
+    @Volatile
     private var cachedNimaAesthetic: NimaDistribution? = null
-    private var cachedSalientMetrics: SalientSubjectMetrics = SalientSubjectMetrics()
     private var lastSystemOneFrame: Int = -100
+    private val liveNeuralBusy = AtomicBoolean(false)
+    private var liveNeuralExecutor: ExecutorService? = null
 
     @Synchronized
     fun start() {
@@ -119,9 +124,19 @@ class SceneAnalyzer {
         frameCounter = 0
         cachedLabels = emptyList()
         cachedNimaAesthetic = null
-        cachedSalientMetrics = SalientSubjectMetrics()
         lastSystemOneFrame = -100
         deferredHuntFrames = 0
+        if (liveNeuralExecutor == null || liveNeuralExecutor?.isShutdown == true) {
+            liveNeuralExecutor = Executors.newSingleThreadExecutor { r ->
+                Thread(r, "SightlineSystem1Live").apply {
+                    priority = Thread.MIN_PRIORITY
+                    isDaemon = true
+                }
+            }
+        }
+        if (LiteRtSystemOneModels.isInitialized()) {
+            liveNeuralExecutor?.execute { LiteRtSystemOneModels.warmUpAesthetic() }
+        }
     }
 
     @Synchronized
@@ -145,8 +160,10 @@ class SceneAnalyzer {
         frameCounter = 0
         cachedLabels = emptyList()
         cachedNimaAesthetic = null
-        cachedSalientMetrics = SalientSubjectMetrics()
         lastSystemOneFrame = -100
+        liveNeuralExecutor?.shutdownNow()
+        liveNeuralExecutor = null
+        liveNeuralBusy.set(false)
     }
 
     fun analyze(
@@ -350,51 +367,47 @@ class SceneAnalyzer {
         }
         val sceneLabels = labelsResult.map { SceneLabel(it.text, it.confidence) }
 
-        // Adaptive System-1 neural pass on steady live frames (auto-throttled for older CPUs)
+        // Non-blocking async System-1 aesthetic pass on steady live frames:
+        // NEVER stalls live ML Kit / overlay capture (0 ms added to tracking latency).
         val isHuntFrame = currentState.pendingHuntNonce != lastHuntNonce &&
             (currentState.isDeviceSteady || deferredHuntFrames >= 6)
         if (!isHuntFrame && uprightPixels.isNotEmpty() && LiteRtSystemOneModels.isInitialized()) {
             val nimaMs = LiteRtSystemOneModels.lastNimaMs
-            val liveStride = when {
-                nimaMs > 140L -> Int.MAX_VALUE // Very slow budget CPU: save neural runs for Hunt & Post-Shot
-                nimaMs > 75L -> 9
-                else -> 5
-            }
-            val shouldRefreshLive = currentState.isDeviceSteady &&
-                (frameCounter - lastSystemOneFrame) >= liveStride
-            if (shouldRefreshLive) {
+            val liveStride = if (nimaMs > 90L) 10 else 6
+            val shouldDispatch = currentState.isDeviceSteady &&
+                (frameCounter - lastSystemOneFrame) >= liveStride &&
+                liveNeuralBusy.compareAndSet(false, true)
+            if (shouldDispatch) {
                 lastSystemOneFrame = frameCounter
-                val (aes, _) = LiteRtSystemOneModels.runNima(
-                    argb = uprightPixels,
-                    width = uprightW,
-                    height = uprightH,
-                    includeTechnical = false
-                )
-                if (aes != null) cachedNimaAesthetic = aes
-                if (normFaces.isEmpty() && normObjects.isEmpty() && LiteRtSystemOneModels.lastSaliencyMs <= 120L) {
-                    val salRes = LiteRtSystemOneModels.runSalientObjectMask(uprightPixels, uprightW, uprightH)
-                    if (salRes != null) {
-                        cachedSalientMetrics = SalientSubjectExtractor.extract(salRes.mask, salRes.width, salRes.height)
-                    }
+                val pixelsSnapshot = uprightPixels.copyOf()
+                val snapW = uprightW
+                val snapH = uprightH
+                val exec = liveNeuralExecutor
+                if (exec != null && !exec.isShutdown) {
+                    runCatching {
+                        exec.execute {
+                            try {
+                                val (aes, _) = LiteRtSystemOneModels.runNima(
+                                    argb = pixelsSnapshot,
+                                    width = snapW,
+                                    height = snapH,
+                                    includeTechnical = false
+                                )
+                                if (aes != null) cachedNimaAesthetic = aes
+                            } finally {
+                                liveNeuralBusy.set(false)
+                            }
+                        }
+                    }.onFailure { liveNeuralBusy.set(false) }
+                } else {
+                    liveNeuralBusy.set(false)
                 }
             }
         }
 
-        // Enrich ML Kit objects with neural salient subject when ML Kit sees no face or generic object
-        val enrichedObjects = if (normFaces.isEmpty() && normObjects.isEmpty()) {
-            val nb = cachedSalientMetrics.primaryBox
-            if (nb != null && cachedSalientMetrics.separationScore >= 0.42f && nb.area in 0.025f..0.52f) {
-                listOf(nb)
-            } else {
-                normObjects
-            }
-        } else {
-            normObjects
-        }
-
         val sceneFeatures = SceneFeatures(
             faces = normFaces,
-            objects = enrichedObjects,
+            objects = normObjects,
             labels = sceneLabels,
             geometry = geometry
         )
@@ -423,23 +436,9 @@ class SceneAnalyzer {
                     deferredHuntFrames = 0
                     lastHuntNonce = currentState.pendingHuntNonce
                     val (fgMask, fgW, fgH) = runOnDemandSegmentation(inputImage)
-                    val neuralSal = if (uprightPixels.isNotEmpty() && LiteRtSystemOneModels.isInitialized()) {
-                        LiteRtSystemOneModels.runSalientObjectMask(uprightPixels, uprightW, uprightH)
-                    } else {
-                        null
-                    }
-                    val neuralMetrics = if (neuralSal != null) {
-                        SalientSubjectExtractor.extract(neuralSal.mask, neuralSal.width, neuralSal.height).also {
-                            cachedSalientMetrics = it
-                        }
-                    } else {
-                        null
-                    }
-                    val saliency = if (neuralSal != null) {
-                        SaliencyMap(neuralSal.width, neuralSal.height, neuralSal.mask)
-                    } else {
-                        SaliencyMapExtractor.extract(uprightLuma, uprightPixels, uprightW, uprightH)
-                    }
+                    // Fast <2ms Oklab saliency keeps Hunt snappy; NIMA re-ranks the top 3 framing windows.
+                    val saliency = SaliencyMapExtractor.extract(uprightLuma, uprightPixels, uprightW, uprightH)
+                    val fastSalientMetrics = SalientSubjectExtractor.extract(saliency.values, saliency.width, saliency.height)
                     val cropScorer: ((NormBox) -> Int?)? = if (uprightPixels.isNotEmpty() && LiteRtSystemOneModels.isInitialized()) {
                         { cropBox ->
                             val (aes, _) = LiteRtSystemOneModels.runNima(
@@ -468,7 +467,7 @@ class SceneAnalyzer {
                         foregroundMask = fgMask,
                         maskWidth = fgW,
                         maskHeight = fgH,
-                        neuralSaliency = neuralMetrics,
+                        neuralSaliency = fastSalientMetrics,
                         cropAestheticScorer = cropScorer
                     )
                     freshHuntCandidates = found
@@ -521,10 +520,10 @@ class SceneAnalyzer {
             )
         }
 
-        // Attach calibrated System-1 shot score & subtle lighting/clutter warning (shown on Lock per Option A)
+        // Attach calibrated System-1 shot score & subtle lighting/clutter warning (0 ms blocking!)
         val activeSubjectBox = baseCoaching.trackedBox?.let {
             NormalizedBox(it.left, it.top, it.right, it.bottom)
-        } ?: normFaces.firstOrNull() ?: cachedSalientMetrics.primaryBox ?: enrichedObjects.firstOrNull()
+        } ?: normFaces.firstOrNull() ?: normObjects.firstOrNull()
         val lightStats = SystemOnePhotoEngine.measureLightAndColor(
             luma = uprightLuma,
             argb = uprightPixels,
@@ -532,31 +531,17 @@ class SceneAnalyzer {
             height = uprightH,
             subjectBox = activeSubjectBox
         )
-        // If just locked and we haven't scored this composition yet, run a quick aesthetic pass
-        if (baseCoaching.status == CoachStatus.LOCKED &&
-            cachedNimaAesthetic == null &&
-            uprightPixels.isNotEmpty() &&
-            LiteRtSystemOneModels.isInitialized()
-        ) {
-            val (aes, _) = LiteRtSystemOneModels.runNima(
-                argb = uprightPixels,
-                width = uprightW,
-                height = uprightH,
-                includeTechnical = false
-            )
-            if (aes != null) cachedNimaAesthetic = aes
-        }
         val liveScore = SystemOnePhotoEngine.scoreFromSignals(
             aesthetic = cachedNimaAesthetic,
             technical = null,
-            salient = cachedSalientMetrics,
+            salient = SalientSubjectMetrics(),
             geometry = geometry,
             light = lightStats,
             horizonTiltDegrees = currentState.horizonTiltDegrees,
             faces = normFaces,
-            objects = enrichedObjects
+            objects = normObjects
         )
-        val sysHint = SystemOnePhotoEngine.liveSystemOneHint(cachedSalientMetrics, lightStats)
+        val sysHint = SystemOnePhotoEngine.liveSystemOneHint(SalientSubjectMetrics(), lightStats)
         val coaching = baseCoaching.copy(
             shotScore = huntRec?.predictedScore ?: liveScore.overallScore,
             systemOneHint = sysHint

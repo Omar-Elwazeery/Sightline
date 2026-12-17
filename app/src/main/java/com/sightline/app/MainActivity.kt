@@ -29,6 +29,7 @@ import androidx.compose.ui.unit.dp
 import com.sightline.app.camera.ProCameraScreen
 import com.sightline.app.crash.CrashReportScreen
 import com.sightline.app.crash.CrashReporter
+import com.sightline.app.data.OverlayPreferences
 import com.sightline.app.data.OverlayStateHolder
 import com.sightline.app.lab.FilmLookPreset
 import com.sightline.app.lab.PhotoRecipe
@@ -39,6 +40,7 @@ import com.sightline.app.ui.components.FloatingNavDock
 import com.sightline.app.ui.components.NavDockItem
 import com.sightline.app.ui.icons.SightlineIcons
 import com.sightline.app.ui.screens.CoachHomeScreen
+import com.sightline.app.ui.screens.OnboardingScreen
 import com.sightline.app.ui.theme.SightlineColors
 import com.sightline.app.ui.theme.SightlineTheme
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -155,13 +157,16 @@ private fun SightlineRoot(
     val incomingUri by incomingImageFlow.collectAsState()
     val openLab by openLabFlow.collectAsState()
 
+    val prefs = remember(context) { OverlayPreferences(context) }
     val recipeStore = remember(context) { RecipeStore(context) }
     var recipes by remember { mutableStateOf(recipeStore.listRecipes()) }
     var activeTab by rememberSaveable { mutableStateOf(HomeTab.PRO_CAM) }
     var editingRecipe by remember { mutableStateOf<PhotoRecipe?>(null) }
+    var showOnboarding by rememberSaveable { mutableStateOf(!prefs.hasSeenOnboarding()) }
 
     LaunchedEffect(incomingUri) {
         val uri = incomingUri ?: return@LaunchedEffect
+        showOnboarding = false
         val newRecipe = PhotoRecipe(
             id = "rec_${System.currentTimeMillis()}",
             sourceUri = uri.toString(),
@@ -179,6 +184,16 @@ private fun SightlineRoot(
             activeTab = HomeTab.LAB
             onConsumeOpenLab()
         }
+    }
+
+    if (showOnboarding) {
+        OnboardingScreen(
+            onFinished = {
+                prefs.setHasSeenOnboarding(true)
+                showOnboarding = false
+            }
+        )
+        return
     }
 
     val openEditor = editingRecipe
@@ -232,7 +247,7 @@ private fun SightlineRoot(
             .statusBarsPadding()
     ) {
         when (activeTab) {
-            HomeTab.COACH -> CoachHomeScreen()
+            HomeTab.COACH -> CoachHomeScreen(onOpenGuide = { showOnboarding = true })
             HomeTab.LAB -> LabGalleryScreen(
                 recipes = recipes,
                 onOpenRecipe = { editingRecipe = it },

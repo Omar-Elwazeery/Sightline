@@ -80,7 +80,8 @@ import com.sightline.app.ui.theme.SightlineTypography
 
 @Composable
 fun CoachHomeScreen(
-    modifier: Modifier = Modifier
+    modifier: Modifier = Modifier,
+    onOpenGuide: () -> Unit = {}
 ) {
     val context = LocalContext.current
     val lifecycleOwner = LocalLifecycleOwner.current
@@ -209,35 +210,61 @@ fun CoachHomeScreen(
             }
 
             Row(
-                modifier = Modifier
-                    .clip(RoundedCornerShape(50))
-                    .background(SightlineColors.SurfaceLow)
-                    .border(
-                        1.dp,
-                        if (state.isOverlayRunning) SightlineColors.LockGreen.copy(alpha = 0.45f)
-                        else SightlineColors.Hairline,
-                        RoundedCornerShape(50)
-                    )
-                    .padding(horizontal = 10.dp, vertical = 6.dp),
                 verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(6.dp)
+                horizontalArrangement = Arrangement.spacedBy(8.dp)
             ) {
                 Box(
                     modifier = Modifier
-                        .size(6.dp)
-                        .clip(CircleShape)
-                        .background(if (state.isOverlayRunning) SightlineColors.LockGreen else SightlineColors.FilmAmber)
-                )
-                Text(
-                    text = if (state.isOverlayRunning) "LIVE HUD" else "OFFLINE",
-                    maxLines = 1,
-                    softWrap = false,
-                    style = SightlineTypography.monoMeta(
-                        size = 10.sp,
-                        color = if (state.isOverlayRunning) SightlineColors.LockGreen else SightlineColors.Ivory,
-                        weight = FontWeight.SemiBold
+                        .clip(RoundedCornerShape(50))
+                        .background(SightlineColors.SurfaceLow)
+                        .border(1.dp, SightlineColors.Hairline, RoundedCornerShape(50))
+                        .pressScaleClickable(onClick = onOpenGuide)
+                        .padding(horizontal = 9.dp, vertical = 6.dp),
+                    contentAlignment = Alignment.Center
+                ) {
+                    Text(
+                        text = "? Guide",
+                        maxLines = 1,
+                        softWrap = false,
+                        style = SightlineTypography.monoMeta(
+                            size = 10.sp,
+                            color = SightlineColors.FilmAmber,
+                            weight = FontWeight.SemiBold
+                        )
                     )
-                )
+                }
+
+                Row(
+                    modifier = Modifier
+                        .clip(RoundedCornerShape(50))
+                        .background(SightlineColors.SurfaceLow)
+                        .border(
+                            1.dp,
+                            if (state.isOverlayRunning) SightlineColors.LockGreen.copy(alpha = 0.45f)
+                            else SightlineColors.Hairline,
+                            RoundedCornerShape(50)
+                        )
+                        .padding(horizontal = 10.dp, vertical = 6.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(6.dp)
+                ) {
+                    Box(
+                        modifier = Modifier
+                            .size(6.dp)
+                            .clip(CircleShape)
+                            .background(if (state.isOverlayRunning) SightlineColors.LockGreen else SightlineColors.FilmAmber)
+                    )
+                    Text(
+                        text = if (state.isOverlayRunning) "LIVE HUD" else "OFFLINE",
+                        maxLines = 1,
+                        softWrap = false,
+                        style = SightlineTypography.monoMeta(
+                            size = 10.sp,
+                            color = if (state.isOverlayRunning) SightlineColors.LockGreen else SightlineColors.Ivory,
+                            weight = FontWeight.SemiBold
+                        )
+                    )
+                }
             }
         }
 

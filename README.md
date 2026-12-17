@@ -7,7 +7,7 @@
 Point your phone. Sightline tells you where to aim, how to frame, when the shot is right, and scores the result.<br/>
 Then review the critique and edit like film — all on your phone, with no internet.
 
-[![Version](https://img.shields.io/badge/version-2.2.0-E8A838?style=flat-square)](https://github.com/Omar-Elwazeery/Sightline/releases/latest)
+[![Version](https://img.shields.io/badge/version-2.2.1-E8A838?style=flat-square)](https://github.com/Omar-Elwazeery/Sightline/releases/latest)
 ![Android](https://img.shields.io/badge/Android-8.0%2B-3DDC84?style=flat-square&logo=android&logoColor=white)
 ![Offline](https://img.shields.io/badge/works-100%25%20offline-090908?style=flat-square)
 ![Kotlin](https://img.shields.io/badge/Kotlin-Jetpack%20Compose-7F52FF?style=flat-square&logo=kotlin&logoColor=white)
@@ -39,7 +39,8 @@ Version 2.2 replaces simple pixel-only heuristics with a **built-in offline neur
 - **Clutter-free lock score & live hints** — stays quiet while you pan, reveals your shot score right when you lock on, and flags harsh backlight, clipped highlights or distracting edge clutter before you press the shutter.
 - **Smarter Hunt rankings** — scores and ranks every framing idea by visual appeal and shows each idea's predicted score right on the chip.
 - **Post-shot critique & 1-tap Auto-Develop** — tap the score pill in the Darkroom for a full breakdown (**Composition, Aesthetics, Light & Color, Technical**), clear notes on what works or what to fix, a **SEE → TAKE** score jump on comparison cards, and a 1-tap film look + exposure fix (fully undoable).
-- **Smooth on any phone** — models are memory-mapped with zero heap duplication and auto-throttle on older CPUs so the viewfinder stays responsive.
+- **Quick first-launch walkthrough** — a 4-card intro explaining **Auto**, **Scan**, **Box**, **Pose**, and **Darkroom Critique** (replayable anytime via `? Guide`).
+- **Smooth on any phone** — live neural scoring runs asynchronously off the camera thread with memory-mapped models (~17 MB total) so tracking stays instant without lag.
 
 ## Features
 
