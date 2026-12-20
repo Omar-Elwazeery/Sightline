@@ -8,11 +8,11 @@ import kotlin.math.sqrt
 /**
  * Decides how Pro Cam reaches a scan's suggested zoom on *this* phone:
  *  1. a real optical lens near the target (read from the phone's own lens list), else
- *  2. a sensor crop, only if the user enabled "Crop zoom" and the result stays >= [MIN_CROP_MP], else
- *  3. "Step closer", telling the user the crop they could take instead.
+ *  2. a sensor crop, only if Auto Zoom is enabled, the hardware supports it, and the result stays >= [MIN_CROP_MP], else
+ *  3. "Step closer", telling the user the manual crop they could take instead.
  *
- * Crop limits use the resolution apps actually receive (e.g. 12 MP binned on a "108 MP" phone),
- * not the marketing sensor size.
+ * Crop limits use the resolution apps actually receive (e.g. 12 MP binned on a "108 MP" phone)
+ * and the camera's reported max zoom ratio, not marketing specs.
  */
 object AutoZoomPolicy {
 
@@ -29,24 +29,36 @@ object AutoZoomPolicy {
         data class StepCloser(val targetRatio: Float, val cropRatio: Float?, val cropMp: Float?) : Decision
     }
 
-    /** Largest crop ratio that still yields at least [MIN_CROP_MP] from [captureMp]. */
-    fun maxCropRatio(captureMp: Float): Float =
-        if (captureMp <= MIN_CROP_MP) 1f else sqrt(captureMp / MIN_CROP_MP).coerceIn(1f, MAX_CROP_RATIO)
+    /** Largest crop ratio that still yields at least [MIN_CROP_MP] from [captureMp] within [maxZoomRatio]. */
+    fun maxCropRatio(captureMp: Float, maxZoomRatio: Float = MAX_CROP_RATIO): Float {
+        val qualityCap = if (captureMp <= MIN_CROP_MP) 1f else sqrt(captureMp / MIN_CROP_MP).coerceIn(1f, MAX_CROP_RATIO)
+        val hardwareCap = maxZoomRatio.coerceIn(1f, MAX_CROP_RATIO)
+        return minOf(qualityCap, hardwareCap)
+    }
+
+    /** True if this camera exposes either an optical tele lens or a safe >= [MIN_CROP_MP] crop stop. */
+    fun canAutoZoom(
+        stops: List<ZoomStop>,
+        captureMp: Float,
+        maxZoomRatio: Float
+    ): Boolean = OpticalZoomStops.hasOpticalTele(stops) ||
+        roundTenth(maxCropRatio(captureMp, maxZoomRatio)) >= MIN_WORTH_ZOOMING
 
     fun decide(
         suggestedRatio: Float?,
         stops: List<ZoomStop>,
         captureMp: Float,
-        cropZoomEnabled: Boolean
+        autoZoomEnabled: Boolean,
+        maxZoomRatio: Float = MAX_CROP_RATIO
     ): Decision {
         if (suggestedRatio == null || suggestedRatio < MIN_WORTH_ZOOMING) return Decision.None
         OpticalZoomStops.bestOpticalStopFor(suggestedRatio, stops)?.let { return Decision.Optical(it) }
 
-        val maxCrop = maxCropRatio(captureMp)
+        val maxCrop = maxCropRatio(captureMp, maxZoomRatio)
         val cropRatio = roundTenth(suggestedRatio.coerceAtMost(maxCrop))
         val cropUseful = cropRatio >= MIN_WORTH_ZOOMING
         val cropMp = captureMp / (cropRatio * cropRatio)
-        return if (cropZoomEnabled && cropUseful) {
+        return if (autoZoomEnabled && cropUseful) {
             Decision.Crop(cropRatio, cropMp)
         } else {
             Decision.StepCloser(
@@ -55,6 +67,20 @@ object AutoZoomPolicy {
                 cropMp = if (cropUseful) cropMp else null
             )
         }
+    }
+
+    /** True once the current zoom (whether applied automatically or manually) satisfies [decision]. */
+    fun isZoomReached(
+        decision: Decision,
+        displayZoom: Float,
+        activeBaseRatio: Float = 1f
+    ): Boolean = when (decision) {
+        Decision.None -> true
+        is Decision.Optical -> abs(displayZoom - decision.stop.ratio) <= 0.16f
+        is Decision.Crop -> activeBaseRatio in 0.99f..1.01f && displayZoom >= decision.ratio - 0.15f
+        is Decision.StepCloser -> decision.cropRatio != null &&
+            activeBaseRatio in 0.99f..1.01f &&
+            displayZoom >= decision.cropRatio - 0.15f
     }
 
     /** Coaching headline while locked on target, before / after the zoom has been applied. */

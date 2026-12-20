@@ -144,4 +144,132 @@ class SystemOnePhotoEngineTest {
         assertNotNull("Expected predictedScore on #1 candidate", results.first().predictedScore)
         assertTrue("Expected #1 predictedScore > #2", results[0].predictedScore!! > results[1].predictedScore!!)
     }
+
+    @Test
+    fun autoDevelopProducesDistinctTailoredEditsForDifferentPhotos() {
+        val baseSalient = SalientSubjectMetrics(
+            primaryBox = NormalizedBox(0.25f, 0.25f, 0.55f, 0.65f),
+            centroid = NormPoint(0.4f, 0.45f),
+            separationScore = 0.72f
+        )
+        val baseGeo = GeometryFeatures(meanLuma = 120f, saliencyConcentration = 0.6f)
+
+        val nightCool = SystemOnePhotoEngine.scoreFromSignals(
+            aesthetic = null,
+            technical = null,
+            salient = baseSalient,
+            geometry = baseGeo,
+            light = PhotoLightColorStats(
+                meanLuma = 62f,
+                lumaStd = 34f,
+                shadowClipFraction = 0.22f,
+                meanSaturation = 0.22f,
+                warmthBias = -0.14f,
+                tintBias = 0.08f,
+                sharpnessScore = 0.28f,
+                p05Luma = 8f,
+                p25Luma = 36f,
+                p50Luma = 58f,
+                p95Luma = 165f
+            )
+        ).autoDevelop!!
+
+        val brightBacklitPortrait = SystemOnePhotoEngine.scoreFromSignals(
+            aesthetic = null,
+            technical = null,
+            salient = baseSalient,
+            geometry = baseGeo,
+            light = PhotoLightColorStats(
+                meanLuma = 172f,
+                lumaStd = 66f,
+                highlightClipFraction = 0.18f,
+                meanSaturation = 0.36f,
+                warmthBias = 0.08f,
+                subjectLumaDelta = -48f,
+                sharpnessScore = 0.62f,
+                p05Luma = 38f,
+                p25Luma = 96f,
+                p50Luma = 176f,
+                p95Luma = 248f
+            ),
+            faces = listOf(NormalizedBox(0.3f, 0.2f, 0.6f, 0.55f))
+        ).autoDevelop!!
+
+        val flatOvercast = SystemOnePhotoEngine.scoreFromSignals(
+            aesthetic = null,
+            technical = null,
+            salient = baseSalient,
+            geometry = baseGeo,
+            light = PhotoLightColorStats(
+                meanLuma = 132f,
+                lumaStd = 24f,
+                meanSaturation = 0.18f,
+                warmthBias = -0.01f,
+                sharpnessScore = 0.50f,
+                p05Luma = 62f,
+                p25Luma = 112f,
+                p50Luma = 134f,
+                p95Luma = 188f
+            )
+        ).autoDevelop!!
+
+        val warmIndoorCast = SystemOnePhotoEngine.scoreFromSignals(
+            aesthetic = null,
+            technical = null,
+            salient = baseSalient,
+            geometry = baseGeo,
+            light = PhotoLightColorStats(
+                meanLuma = 108f,
+                lumaStd = 49f,
+                meanSaturation = 0.44f,
+                warmthBias = 0.24f,
+                sharpnessScore = 0.68f,
+                p05Luma = 20f,
+                p25Luma = 74f,
+                p50Luma = 106f,
+                p95Luma = 212f
+            )
+        ).autoDevelop!!
+
+        // Every distinct photo must get its own look & tailored slider levels
+        val distinctLooks = setOf(nightCool.lookId, brightBacklitPortrait.lookId, flatOvercast.lookId, warmIndoorCast.lookId)
+        assertTrue("Expected at least 3 distinct looks, got $distinctLooks", distinctLooks.size >= 3)
+        assertTrue("Dark night shot should raise exposure (${nightCool.exposure})", nightCool.exposure > 0.35f)
+        assertTrue("Cool blue night shot should warm temperature (${nightCool.temperature})", nightCool.temperature > 0.08f)
+        assertTrue("Green cast should add positive magenta tint (${nightCool.tint})", nightCool.tint > 0.04f)
+        assertTrue("Overexposed portrait should lower exposure (${brightBacklitPortrait.exposure})", brightBacklitPortrait.exposure < -0.25f)
+        assertTrue("Clipped sky should pull highlights negative (${brightBacklitPortrait.highlights})", brightBacklitPortrait.highlights < -0.3f)
+        assertTrue("Backlit portrait should lift shadows (${brightBacklitPortrait.shadows})", brightBacklitPortrait.shadows > 0.2f)
+        assertTrue("Flat overcast should boost contrast (${flatOvercast.contrast}) and pull blacks (${flatOvercast.blacks})",
+            flatOvercast.contrast > 0.2f && flatOvercast.blacks < -0.1f)
+        assertTrue("Heavy orange indoor cast should cool temperature (${warmIndoorCast.temperature})", warmIndoorCast.temperature < -0.08f)
+        assertTrue("Sharp photo should need less sharpen than soft night photo", warmIndoorCast.sharpen < nightCool.sharpen)
+    }
+
+    @Test
+    fun measureLightAndColorComputesPercentilesAndTintBias() {
+        val w = 32
+        val h = 32
+        val luma = ByteArray(w * h)
+        val argb = IntArray(w * h)
+        for (y in 0 until h) {
+            val v = (y * 255) / (h - 1)
+            for (x in 0 until w) {
+                val r = (v * 0.8f).toInt().coerceIn(0, 255)
+                val g = (v * 1.0f).toInt().coerceIn(0, 255)
+                val b = (v * 0.8f).toInt().coerceIn(0, 255)
+                luma[y * w + x] = v.toByte()
+                argb[y * w + x] = (0xFF shl 24) or (r shl 16) or (g shl 8) or b
+            }
+        }
+        val stats = SystemOnePhotoEngine.measureLightAndColor(luma, argb, w, h)
+        assertNotNull(stats.p05Luma)
+        assertNotNull(stats.p50Luma)
+        assertNotNull(stats.p95Luma)
+        val p05 = stats.p05Luma!!
+        val p50 = stats.p50Luma!!
+        val p95 = stats.p95Luma!!
+        assertTrue("p05 ($p05) < p50 ($p50) < p95 ($p95)", p05 < p50 && p50 < p95)
+        assertTrue("Green-dominant image should report positive tintBias (${stats.tintBias})", stats.tintBias > 0.05f)
+    }
 }

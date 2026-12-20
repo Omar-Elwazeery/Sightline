@@ -102,4 +102,26 @@ class LutGeneratorTest {
             assertTrue(adj.fade in 0f..1f)
         }
     }
+
+    @Test
+    fun negativeHighlightsRecoversBrightTonesAndPositiveBrightens() {
+        val identity = LutGenerator.generateIdentity(9)
+        val linearCurve = FloatArray(256) { it / 255f }
+        val zeroWheel = floatArrayOf(0f, 0f, 0f)
+
+        val (rBase, _, _) = LutGenerator.evalDevelopColor(
+            0.85f, 0.85f, 0.85f, LabAdjustments(), 1f, 1f,
+            linearCurve, linearCurve, linearCurve, linearCurve, zeroWheel, zeroWheel, zeroWheel, identity, 0f
+        )
+        val (rPulled, _, _) = LutGenerator.evalDevelopColor(
+            0.85f, 0.85f, 0.85f, LabAdjustments(highlights = -0.5f), 1f, 1f,
+            linearCurve, linearCurve, linearCurve, linearCurve, zeroWheel, zeroWheel, zeroWheel, identity, 0f
+        )
+        val (rLifted, _, _) = LutGenerator.evalDevelopColor(
+            0.85f, 0.85f, 0.85f, LabAdjustments(highlights = 0.5f), 1f, 1f,
+            linearCurve, linearCurve, linearCurve, linearCurve, zeroWheel, zeroWheel, zeroWheel, identity, 0f
+        )
+        assertTrue("Negative highlights ($rPulled) must darken bright pixels below baseline ($rBase)", rPulled < rBase - 0.05f)
+        assertTrue("Positive highlights ($rLifted) must brighten bright pixels above baseline ($rBase)", rLifted > rBase + 0.05f)
+    }
 }

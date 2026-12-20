@@ -106,7 +106,7 @@ void main() {
     float shadowMask = pow(1.0 - luma, 2.0);
     float highMask = pow(luma, 2.0);
     rgb += uShadows * 0.25 * shadowMask;
-    rgb -= uHighlights * 0.25 * highMask;
+    rgb += uHighlights * 0.25 * highMask;
     rgb += uWhites * 0.15 * smoothstep(0.65, 1.0, luma);
     rgb += uBlacks * 0.15 * (1.0 - smoothstep(0.0, 0.35, luma));
     rgb = clamp(rgb, 0.0, 1.0);

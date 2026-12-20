@@ -7,7 +7,7 @@
 Point your phone. Sightline tells you where to aim, how to frame, when the shot is right, and scores the result.<br/>
 Then review the critique and edit like film — all on your phone, with no internet.
 
-[![Version](https://img.shields.io/badge/version-2.2.1-E8A838?style=flat-square)](https://github.com/Omar-Elwazeery/Sightline/releases/latest)
+[![Version](https://img.shields.io/badge/version-2.2.2-E8A838?style=flat-square)](https://github.com/Omar-Elwazeery/Sightline/releases/latest)
 ![Android](https://img.shields.io/badge/Android-8.0%2B-3DDC84?style=flat-square&logo=android&logoColor=white)
 ![Offline](https://img.shields.io/badge/works-100%25%20offline-090908?style=flat-square)
 ![Kotlin](https://img.shields.io/badge/Kotlin-Jetpack%20Compose-7F52FF?style=flat-square&logo=kotlin&logoColor=white)

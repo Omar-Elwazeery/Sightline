@@ -568,6 +568,30 @@ fun CoachHomeScreen(
                 }
             }
         }
+
+        // Pro Cam Preferences
+        Surface(
+            shape = RoundedCornerShape(20.dp),
+            color = SightlineColors.SurfaceLow,
+            border = BorderStroke(1.dp, SightlineColors.Hairline),
+            modifier = Modifier.fillMaxWidth()
+        ) {
+            Column(
+                modifier = Modifier.padding(horizontal = 16.dp, vertical = 12.dp),
+                verticalArrangement = Arrangement.spacedBy(8.dp)
+            ) {
+                Text(
+                    text = "PRO CAM",
+                    style = SightlineTypography.labelCaps()
+                )
+                DarkroomToggleRow(
+                    title = "Auto-zoom on lock",
+                    subtitle = "Switches to an optical lens first, or safe ≥3 MP sensor crop. Stock overlay shows zoom hints only.",
+                    checked = state.autoZoomEnabled,
+                    onCheckedChange = { OverlayStateHolder.setAutoZoomEnabled(it) }
+                )
+            }
+        }
     }
 }
 
@@ -784,7 +808,8 @@ private fun PermissionBanner(
 private fun DarkroomToggleRow(
     title: String,
     checked: Boolean,
-    onCheckedChange: (Boolean) -> Unit
+    onCheckedChange: (Boolean) -> Unit,
+    subtitle: String? = null
 ) {
     Row(
         modifier = Modifier
@@ -793,7 +818,22 @@ private fun DarkroomToggleRow(
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.SpaceBetween
     ) {
-        Text(text = title, fontSize = 13.5.sp, color = SightlineColors.Ivory)
+        Column(
+            modifier = Modifier
+                .weight(1f)
+                .padding(end = 12.dp),
+            verticalArrangement = Arrangement.spacedBy(2.dp)
+        ) {
+            Text(text = title, fontSize = 13.5.sp, color = SightlineColors.Ivory)
+            if (subtitle != null) {
+                Text(
+                    text = subtitle,
+                    fontSize = 11.5.sp,
+                    lineHeight = 15.5.sp,
+                    color = SightlineColors.WarmStone
+                )
+            }
+        }
         Switch(
             checked = checked,
             onCheckedChange = onCheckedChange,

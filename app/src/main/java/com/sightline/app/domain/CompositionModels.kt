@@ -104,11 +104,15 @@ data class PhotoSubScores(
 data class AutoDevelopSuggestion(
     val lookId: String,
     val lookLabel: String,
+    val lookIntensity: Float = 0.75f,
     val exposure: Float = 0f,
     val contrast: Float = 0f,
     val highlights: Float = 0f,
     val shadows: Float = 0f,
+    val whites: Float = 0f,
+    val blacks: Float = 0f,
     val temperature: Float = 0f,
+    val tint: Float = 0f,
     val vibrance: Float = 0f,
     val sharpen: Float = 0f,
     val summary: String = ""
@@ -295,5 +299,6 @@ data class OverlayState(
     val isDeviceSteady: Boolean = true,
     val userLockedRule: Boolean = false,
     val ghostMode: Boolean = true,
-    val showXPanMatte: Boolean = false
+    val showXPanMatte: Boolean = false,
+    val autoZoomEnabled: Boolean = false
 )

@@ -22,6 +22,7 @@ import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableIntStateOf
@@ -37,7 +38,6 @@ import androidx.core.content.ContextCompat
 import androidx.lifecycle.compose.LocalLifecycleOwner
 import com.sightline.app.ai.FramingCoachEngine
 import com.sightline.app.ai.PoseSuggestion
-import com.sightline.app.data.OverlayPreferences
 import com.sightline.app.data.OverlayStateHolder
 import com.sightline.app.data.PoseCatalog
 import com.sightline.app.domain.AimLockGate
@@ -144,7 +144,7 @@ fun ProCameraScreen(
     var huntCandidates by remember { mutableStateOf<List<HuntRecommendation>>(emptyList()) }
     var activeHuntIndex by remember { mutableIntStateOf(0) }
     var pendingAutoZoom by remember { mutableStateOf(false) }
-    var autoZoomCompleted by remember { mutableStateOf(false) }
+    var didAutoZoomInSession by remember { mutableStateOf(false) }
     var lastZoomAtPin by remember { mutableFloatStateOf(1.0f) }
     var repinRequest by remember { mutableStateOf<Pair<Int, NormPoint>?>(null) }
     var pendingLensStopSwitch by remember { mutableStateOf<ZoomStop?>(null) }
@@ -191,28 +191,36 @@ fun ProCameraScreen(
         aimLockState = AimLockState.LOCKED
     }
 
-    val zoomPrefs = remember(context) { OverlayPreferences(context) }
-    var cropZoomEnabled by remember { mutableStateOf(zoomPrefs.loadCropZoomEnabled()) }
+    val overlayState by OverlayStateHolder.state.collectAsState()
+    val autoZoomEnabled = overlayState.autoZoomEnabled
 
     fun zoomDecisionFor(suggested: Float?): AutoZoomPolicy.Decision = AutoZoomPolicy.decide(
         suggestedRatio = suggested,
         stops = capabilities.zoomStops,
-        captureMp = capabilities.captureMegapixels,
-        cropZoomEnabled = cropZoomEnabled
+        captureMp = capabilities.mainCaptureMegapixels,
+        autoZoomEnabled = OverlayStateHolder.state.value.autoZoomEnabled,
+        maxZoomRatio = capabilities.mainMaxZoom
     )
+
+    fun isCurrentZoomReached(decision: AutoZoomPolicy.Decision): Boolean =
+        AutoZoomPolicy.isZoomReached(
+            decision = decision,
+            displayZoom = activeBaseRatio * hardwareZoom,
+            activeBaseRatio = activeBaseRatio
+        )
 
     fun lockedZoomHeadline(decision: AutoZoomPolicy.Decision): String {
         val display = activeBaseRatio * hardwareZoom
-        if (decision is AutoZoomPolicy.Decision.StepCloser && decision.cropRatio != null &&
-            activeBaseRatio <= 1.01f && display >= decision.cropRatio - 0.15f
-        ) {
-            val mp = capabilities.captureMegapixels / (display * display)
+        val reached = isCurrentZoomReached(decision)
+        if (decision is AutoZoomPolicy.Decision.StepCloser && reached) {
+            val mp = capabilities.mainCaptureMegapixels / (display * display)
             return "Take the shot · ${AutoZoomPolicy.formatMp(mp)} crop"
         }
-        return AutoZoomPolicy.lockedHeadline(decision, zoomApplied = autoZoomCompleted)
+        return AutoZoomPolicy.lockedHeadline(decision, zoomApplied = reached)
     }
 
     fun applyAutoZoom(decision: AutoZoomPolicy.Decision): Boolean {
+        if (!OverlayStateHolder.state.value.autoZoomEnabled) return false
         val curDisplay = activeBaseRatio * hardwareZoom
         return when (decision) {
             is AutoZoomPolicy.Decision.Optical -> {
@@ -222,12 +230,26 @@ fun ProCameraScreen(
                 activeBaseRatio = if (stop.standaloneCameraId != null) stop.ratio else 1.0f
                 hardwareZoom = if (stop.standaloneCameraId != null) 1.0f else stop.ratio
                 lastZoomAtPin = activeBaseRatio * hardwareZoom
+                didAutoZoomInSession = true
                 true
             }
             is AutoZoomPolicy.Decision.Crop -> {
                 if (activeBaseRatio > 1.01f || abs(decision.ratio - curDisplay) < 0.14f) return false
-                hardwareZoom = decision.ratio.coerceIn(capabilities.minZoom, capabilities.maxZoom)
+                if (capabilities.activeStandaloneCameraId != null || activeBaseRatio < 0.99f) {
+                    val targetRatio = decision.ratio.coerceIn(1.0f, capabilities.mainMaxZoom.coerceAtLeast(1.0f))
+                    if (abs(targetRatio - curDisplay) < 0.14f) return false
+                    pendingLensStopSwitch = ZoomStop(targetRatio, "1×", true, standaloneCameraId = null)
+                    activeBaseRatio = 1.0f
+                    hardwareZoom = targetRatio
+                    lastZoomAtPin = targetRatio
+                    didAutoZoomInSession = true
+                    return true
+                }
+                val clamped = decision.ratio.coerceIn(capabilities.minZoom, capabilities.maxZoom)
+                if (abs(clamped - curDisplay) < 0.14f) return false
+                hardwareZoom = clamped
                 lastZoomAtPin = activeBaseRatio * hardwareZoom
+                didAutoZoomInSession = true
                 true
             }
             else -> false
@@ -264,13 +286,14 @@ fun ProCameraScreen(
     }
 
     fun exitDirectedLock(resetZoom: Boolean) {
+        val shouldResetZoom = resetZoom && didAutoZoomInSession
         isHuntActive = false
         huntCandidates = emptyList()
         activeHuntIndex = 0
         activeManualFrame = null
         showBoxOverlay = false
         pendingAutoZoom = false
-        autoZoomCompleted = false
+        didAutoZoomInSession = false
         aimLockState = AimLockState.IDLE
         aimLockGate.reset()
         OverlayStateHolder.setBeforeScan(null, null)
@@ -279,7 +302,7 @@ fun ProCameraScreen(
         attitudeProjector.clear()
         subjectPredictor.reset()
         clearPinNonce++
-        if (resetZoom) {
+        if (shouldResetZoom) {
             activeBaseRatio = 1.0f
             hardwareZoom = 1.0f
             lastZoomAtPin = 1.0f
@@ -323,15 +346,26 @@ fun ProCameraScreen(
                     return@ProCameraController
                 }
                 val analysisZoom = zoomDecisionFor(c.suggestedZoomRatio)
+                if (OverlayStateHolder.state.value.autoZoomEnabled &&
+                    pendingAutoZoom &&
+                    c.status == CoachStatus.LOCKED &&
+                    c.suggestedZoomRatio != null
+                ) {
+                    pendingAutoZoom = false
+                    if (applyAutoZoom(analysisZoom)) {
+                        repinRequest = ((repinRequest?.first ?: 0) + 1) to NormPoint(0.5f, 0.5f)
+                    }
+                }
+                val zoomReached = isCurrentZoomReached(analysisZoom)
                 val adjustedCoaching = when {
                     c.status == CoachStatus.LOCKED && analysisZoom != AutoZoomPolicy.Decision.None ->
                         c.copy(
                             headline = lockedZoomHeadline(analysisZoom),
-                            suggestedZoomRatio = if (autoZoomCompleted) null else analysisZoom.targetRatioOrNull()
+                            suggestedZoomRatio = if (zoomReached) null else analysisZoom.targetRatioOrNull()
                         )
-                    autoZoomCompleted && c.status == CoachStatus.LOCKED ->
+                    c.status == CoachStatus.LOCKED ->
                         c.copy(headline = "Take the shot", suggestedZoomRatio = null)
-                    else -> c.copy(suggestedZoomRatio = analysisZoom.targetRatioOrNull())
+                    else -> c.copy(suggestedZoomRatio = if (zoomReached) null else analysisZoom.targetRatioOrNull())
                 }
                 coaching = adjustedCoaching
                 poseResult = p
@@ -346,13 +380,6 @@ fun ProCameraScreen(
                     isDirectedTarget = adjustedCoaching.isSubjectPinned || activeManualFrame != null
                 )
                 gridViewRef?.updatePredictedSubject(pred.point, pred.box, fromGyro = false)
-                if (pendingAutoZoom && c.status == CoachStatus.LOCKED && c.suggestedZoomRatio != null) {
-                    pendingAutoZoom = false
-                    autoZoomCompleted = true
-                    if (applyAutoZoom(analysisZoom)) {
-                        repinRequest = ((repinRequest?.first ?: 0) + 1) to NormPoint(0.5f, 0.5f)
-                    }
-                }
             },
             onTelemetry = { t -> telemetry = t }
         )
@@ -426,10 +453,12 @@ fun ProCameraScreen(
 
     LaunchedEffect(activeBaseRatio, hardwareZoom) {
         val displayZoomNow = activeBaseRatio * hardwareZoom
-        if (capabilities.activeStandaloneCameraId != null && abs(activeBaseRatio - 1.0f) < 0.01f) {
-            controller.selectLensStop(ZoomStop(hardwareZoom, "1×", true, standaloneCameraId = null))
-        } else {
-            controller.setZoomRatio(hardwareZoom)
+        if (pendingLensStopSwitch == null) {
+            if (capabilities.activeStandaloneCameraId != null && abs(activeBaseRatio - 1.0f) < 0.01f) {
+                controller.selectLensStop(ZoomStop(hardwareZoom, "1×", true, standaloneCameraId = null))
+            } else {
+                controller.setZoomRatio(hardwareZoom)
+            }
         }
         if ((isHuntActive || activeManualFrame != null) &&
             abs(displayZoomNow - lastZoomAtPin) / lastZoomAtPin.coerceAtLeast(0.5f) >= 0.18f
@@ -553,6 +582,14 @@ fun ProCameraScreen(
                     val zoomDecision = zoomDecisionFor(lockSuggestedZoom)
                     val gate = aimLockGate.update(dist, tiltDeg, SystemClock.elapsedRealtime())
                     if (gate.justEngaged) tickHaptic()
+                    if (OverlayStateHolder.state.value.autoZoomEnabled &&
+                        pendingAutoZoom &&
+                        gate.phase == AimLockGate.Phase.ENGAGED
+                    ) {
+                        pendingAutoZoom = false
+                        applyAutoZoom(zoomDecision)
+                    }
+                    val zoomReached = isCurrentZoomReached(zoomDecision)
                     val (status, headline) = when (gate.phase) {
                         AimLockGate.Phase.ENGAGED -> CoachStatus.LOCKED to lockedZoomHeadline(zoomDecision)
                         AimLockGate.Phase.SETTLING -> CoachStatus.ADJUST to "Hold steady…"
@@ -571,7 +608,13 @@ fun ProCameraScreen(
                         null
                     }
                     val resolvedScore = activeIdeaScore ?: coaching.shotScore
-                    if (coaching.status != status || coaching.headline != headline || !coaching.isSubjectPinned || coaching.shotScore != resolvedScore) {
+                    val resolvedSuggestedZoom = if (zoomReached) null else zoomDecision.targetRatioOrNull()
+                    if (coaching.status != status ||
+                        coaching.headline != headline ||
+                        !coaching.isSubjectPinned ||
+                        coaching.shotScore != resolvedScore ||
+                        coaching.suggestedZoomRatio != resolvedSuggestedZoom
+                    ) {
                         coaching = CoachingInstruction(
                             status = status,
                             headline = headline,
@@ -582,14 +625,9 @@ fun ProCameraScreen(
                             isSubjectPinned = true,
                             lockProgress = if (status == CoachStatus.LOCKED) 1f else progress,
                             suggestedRule = CompositionRule.CENTER_SYMMETRY,
-                            suggestedZoomRatio = if (autoZoomCompleted) null else zoomDecision.targetRatioOrNull(),
+                            suggestedZoomRatio = resolvedSuggestedZoom,
                             shotScore = resolvedScore
                         )
-                    }
-                    if (pendingAutoZoom && status == CoachStatus.LOCKED) {
-                        pendingAutoZoom = false
-                        autoZoomCompleted = true
-                        applyAutoZoom(zoomDecision)
                     }
                 }
             }
@@ -633,6 +671,7 @@ fun ProCameraScreen(
                 controller.setFlashMode(if (flashOn) ImageCapture.FLASH_MODE_ON else ImageCapture.FLASH_MODE_OFF)
             },
             onFlipCamera = {
+                exitDirectedLock(resetZoom = false)
                 manualShutterNs = null
                 manualIso = null
                 exposureTab = ExposureTab.AUTO
@@ -651,7 +690,7 @@ fun ProCameraScreen(
             captureAspect = captureAspect,
             showGuideLines = showGuideLines,
             activeRule = activeRule,
-            cropZoomEnabled = cropZoomEnabled,
+            autoZoomEnabled = autoZoomEnabled,
             timerSeconds = timerSeconds,
             onToggleRawDng = { controller.setRawDngEnabled(!capabilities.isRawDngEnabled) },
             onCycleAspect = { captureAspect = captureAspect.next() },
@@ -665,11 +704,10 @@ fun ProCameraScreen(
                     if (idx == entries.lastIndex) showGuideLines = false else activeRule = entries[idx + 1]
                 }
             },
-            onToggleCropZoom = {
-                cropZoomEnabled = !cropZoomEnabled
-                zoomPrefs.saveCropZoomEnabled(cropZoomEnabled)
-                autoZoomCompleted = false
-                pendingAutoZoom = aimLockState == AimLockState.LOCKED
+            onToggleAutoZoom = {
+                val next = !OverlayStateHolder.state.value.autoZoomEnabled
+                OverlayStateHolder.setAutoZoomEnabled(next)
+                pendingAutoZoom = next && (isHuntActive || activeManualFrame != null)
             },
             onCycleTimer = {
                 timerSeconds = when (timerSeconds) {
@@ -710,7 +748,10 @@ fun ProCameraScreen(
             focusReticleVisible = focusReticleVisible,
             onGridViewCreated = { gridViewRef = it },
             onScrubbingZoomChange = { scrubbing ->
-                if (scrubbing) pendingAutoZoom = false
+                if (scrubbing) {
+                    pendingAutoZoom = false
+                    didAutoZoomInSession = false
+                }
                 isScrubbingZoom = scrubbing
             },
             onHardwareZoomChange = { hardwareZoom = it },
@@ -731,7 +772,7 @@ fun ProCameraScreen(
                 activeManualFrame = null
                 showBoxOverlay = false
                 pendingAutoZoom = false
-                autoZoomCompleted = false
+                didAutoZoomInSession = false
                 lastZoomAtPin = activeBaseRatio * hardwareZoom
                 focusPointPx = px
                 focusNonce++
@@ -776,8 +817,7 @@ fun ProCameraScreen(
                 val nextIdx = (activeHuntIndex + 1) % huntCandidates.size
                 activeHuntIndex = nextIdx
                 val next = huntCandidates[nextIdx]
-                autoZoomCompleted = false
-                pendingAutoZoom = true
+                pendingAutoZoom = OverlayStateHolder.state.value.autoZoomEnabled
                 lastZoomAtPin = displayZoom
                 controller.selectHuntCandidate(next)
                 OverlayStateHolder.setBeforeScanBox(next.box)
@@ -797,8 +837,8 @@ fun ProCameraScreen(
                 activeHuntIndex = 0
                 activeManualFrame = target
                 showBoxOverlay = false
-                pendingAutoZoom = true
-                autoZoomCompleted = false
+                pendingAutoZoom = OverlayStateHolder.state.value.autoZoomEnabled
+                didAutoZoomInSession = false
                 lastZoomAtPin = displayZoom
                 controller.pinSubject(target.center)
                 anchorAttitudeTarget(
@@ -865,6 +905,7 @@ fun ProCameraScreen(
             },
             onSelectZoomStop = { stop ->
                 pendingAutoZoom = false
+                didAutoZoomInSession = false
                 controller.selectLensStop(stop)
                 activeBaseRatio = if (stop.standaloneCameraId != null) stop.ratio else 1.0f
                 hardwareZoom = if (stop.standaloneCameraId != null) 1.0f else stop.ratio
@@ -874,6 +915,7 @@ fun ProCameraScreen(
             },
             onScrubZoomStart = {
                 pendingAutoZoom = false
+                didAutoZoomInSession = false
                 isScrubbingZoom = true
             },
             onScrubZoomDelta = { hardwareZoom = it },
@@ -890,8 +932,8 @@ fun ProCameraScreen(
                     activeHuntIndex = 0
                     aimLockState = AimLockState.SCANNING
                     attitudeProjector.clear()
-                    pendingAutoZoom = true
-                    autoZoomCompleted = false
+                    pendingAutoZoom = OverlayStateHolder.state.value.autoZoomEnabled
+                    didAutoZoomInSession = false
                     lastZoomAtPin = displayZoom
                     huntNonce++
                 }

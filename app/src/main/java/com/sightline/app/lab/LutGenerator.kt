@@ -268,9 +268,15 @@ object LutGenerator {
         val luma = 0.2126f * r + 0.7152f * g + 0.0722f * b
         val shadowMask = (1f - luma) * (1f - luma)
         val highMask = luma * luma
-        r = (r + adj.shadows * 0.25f * shadowMask - adj.highlights * 0.25f * highMask).coerceIn(0f, 1f)
-        g = (g + adj.shadows * 0.25f * shadowMask - adj.highlights * 0.25f * highMask).coerceIn(0f, 1f)
-        b = (b + adj.shadows * 0.25f * shadowMask - adj.highlights * 0.25f * highMask).coerceIn(0f, 1f)
+        val whiteMask = smoothstep(0.65f, 1.0f, luma)
+        val blackMask = 1f - smoothstep(0.0f, 0.35f, luma)
+        val toneDelta = adj.shadows * 0.25f * shadowMask +
+            adj.highlights * 0.25f * highMask +
+            adj.whites * 0.15f * whiteMask +
+            adj.blacks * 0.15f * blackMask
+        r = (r + toneDelta).coerceIn(0f, 1f)
+        g = (g + toneDelta).coerceIn(0f, 1f)
+        b = (b + toneDelta).coerceIn(0f, 1f)
 
         r = ((r - 0.5f) * kContrast + 0.5f).coerceIn(0f, 1f)
         g = ((g - 0.5f) * kContrast + 0.5f).coerceIn(0f, 1f)
@@ -604,6 +610,11 @@ object LutGenerator {
             knee + head * tanh(((blended - knee) / head).toDouble()).toFloat()
         }
         return (toe + rolled * (shoulder - toe)).coerceIn(0f, 1f)
+    }
+
+    private fun smoothstep(edge0: Float, edge1: Float, x: Float): Float {
+        val t = ((x - edge0) / (edge1 - edge0).coerceAtLeast(1e-5f)).coerceIn(0f, 1f)
+        return t * t * (3f - 2f * t)
     }
 
     internal fun srgbToLinear(c: Float): Float =

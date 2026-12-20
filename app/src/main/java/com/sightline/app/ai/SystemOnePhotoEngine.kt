@@ -29,8 +29,13 @@ data class PhotoLightColorStats(
     val shadowClipFraction: Float = 0f,
     val meanSaturation: Float = 0.28f,
     val warmthBias: Float = 0f,          // -1 (cool) .. +1 (warm)
+    val tintBias: Float = 0f,            // -1 (magenta) .. +1 (green)
     val subjectLumaDelta: Float = 0f,    // subjectMean - surroundMean (negative = backlit)
-    val sharpnessScore: Float = 0.6f     // 0..1 Laplacian edge crispness
+    val sharpnessScore: Float = 0.6f,    // 0..1 Laplacian edge crispness
+    val p05Luma: Float? = null,          // 5th percentile luma (0..255)
+    val p25Luma: Float? = null,          // 25th percentile luma (0..255)
+    val p50Luma: Float? = null,          // median luma (0..255)
+    val p95Luma: Float? = null           // 95th percentile luma (0..255)
 )
 
 /**
@@ -342,8 +347,10 @@ object SystemOnePhotoEngine {
         var loClip = 0
         var satSum = 0.0
         var warmSum = 0.0
+        var tintSum = 0.0
         var lapSum = 0.0
         var count = 0
+        val hist = IntArray(256)
 
         var subLumaSum = 0.0
         var subCount = 0
@@ -360,6 +367,7 @@ object SystemOnePhotoEngine {
             val inSubY = subjectBox != null && y in sy0..sy1
             for (x in 1 until width - 1 step step) {
                 val li = luma[row + x].toInt() and 0xFF
+                hist[li]++
                 val lv = li.toDouble()
                 lSum += lv
                 lSqSum += lv * lv
@@ -392,6 +400,7 @@ object SystemOnePhotoEngine {
                     val mn = min(r, min(g, b))
                     if (mx > 18) satSum += (mx - mn).toDouble() / mx.toDouble()
                     warmSum += (r - b) / 255.0
+                    tintSum += (g - 0.5 * (r + b)) / 255.0
                 }
                 count++
             }
@@ -414,9 +423,25 @@ object SystemOnePhotoEngine {
             shadowClipFraction = (loClip.toFloat() / count).coerceIn(0f, 1f),
             meanSaturation = if (hasColor) (satSum / count).toFloat().coerceIn(0f, 1f) else 0.25f,
             warmthBias = if (hasColor) (warmSum / count).toFloat().coerceIn(-1f, 1f) else 0f,
+            tintBias = if (hasColor) (tintSum / count).toFloat().coerceIn(-1f, 1f) else 0f,
             subjectLumaDelta = subDelta,
-            sharpnessScore = sharpness
+            sharpnessScore = sharpness,
+            p05Luma = histogramPercentile(hist, count, 0.05f),
+            p25Luma = histogramPercentile(hist, count, 0.25f),
+            p50Luma = histogramPercentile(hist, count, 0.50f),
+            p95Luma = histogramPercentile(hist, count, 0.95f)
         )
+    }
+
+    private fun histogramPercentile(hist: IntArray, total: Int, fraction: Float): Float {
+        if (total <= 0) return 128f
+        val target = (total * fraction.coerceIn(0f, 1f)).roundToInt().coerceIn(1, total)
+        var acc = 0
+        for (i in 0..255) {
+            acc += hist[i]
+            if (acc >= target) return i.toFloat()
+        }
+        return 255f
     }
 
     private fun evaluateBestCompositionRule(
@@ -631,51 +656,157 @@ object SystemOnePhotoEngine {
         aestheticScore: Int,
         hasFace: Boolean
     ): AutoDevelopSuggestion {
+        val p05 = light.p05Luma ?: (light.meanLuma - 1.55f * light.lumaStd).coerceIn(0f, 255f)
+        val p25 = light.p25Luma ?: (light.meanLuma - 0.68f * light.lumaStd).coerceIn(0f, 255f)
+        val p50 = light.p50Luma ?: light.meanLuma.coerceIn(0f, 255f)
+        val p95 = light.p95Luma ?: (light.meanLuma + 1.55f * light.lumaStd).coerceIn(0f, 255f)
+
+        // 1. Scene-matched film look across the full 16-stock catalog
         val (lookId, lookLabel) = when {
-            light.meanLuma < 72f && light.warmthBias < 0.02f -> "night_tungsten" to "Tungsten"
-            light.meanSaturation < 0.14f -> "classic_mono" to "Mono 400"
-            hasFace && light.warmthBias >= 0.04f -> "warm_gold" to "Warm Gold"
-            light.warmthBias >= 0.12f -> "golden_dusk" to "Dusk"
-            light.lumaStd > 62f && aestheticScore >= 72 -> "editorial_mute" to "Editorial"
-            light.meanLuma > 165f -> "soft_pastel" to "Soft Pastel"
-            light.lumaStd < 38f -> "crisp_clean" to "Crisp Clean"
+            light.meanSaturation < 0.11f && p50 > 150f -> "high_key_mono" to "Bright Mono"
+            light.meanSaturation < 0.11f -> "classic_mono" to "Mono 400"
+            p50 < 82f && light.warmthBias < 0.03f -> "night_tungsten" to "Tungsten"
+            p50 < 82f -> "cine_teal" to "Cine 500"
+            hasFace && light.warmthBias >= 0.03f -> "warm_gold" to "Warm Gold"
+            hasFace && p50 > 142f -> "soft_pastel" to "Soft Pastel"
+            hasFace && light.lumaStd < 46f -> "honey_glow" to "Honey"
+            light.warmthBias >= 0.10f -> "golden_dusk" to "Dusk"
+            light.warmthBias >= 0.05f && p25 < 72f -> "sienna_earth" to "Sienna"
+            light.lumaStd > 58f && aestheticScore >= 68 -> "editorial_mute" to "Editorial"
+            p50 > 155f -> "soft_pastel" to "Soft Pastel"
+            light.lumaStd < 40f -> "crisp_clean" to "Crisp Clean"
+            light.meanSaturation >= 0.42f -> "velvet_chrome" to "Chrome 100"
+            light.warmthBias < -0.04f -> "cine_teal" to "Cine 500"
             else -> "daylight_400" to "Daylight 400"
         }
 
-        val exposure = when {
-            light.meanLuma < 72f -> 0.35f
-            light.meanLuma < 92f -> 0.18f
-            light.meanLuma > 188f -> -0.25f
-            else -> 0f
+        // 2. Continuous per-photo exposure targeting comfortable midtones without blowing highlights
+        val effectiveMid = 0.65f * p50 + 0.35f * light.meanLuma
+        val targetMid = if (hasFace) 128f else 120f
+        var rawEv = ((targetMid - effectiveMid) / 96f).coerceIn(-0.75f, 0.85f)
+        if (rawEv > 0f && light.highlightClipFraction > 0.04f) {
+            val headroomScale = (1f - (light.highlightClipFraction - 0.04f) * 3.5f).coerceIn(0.25f, 1f)
+            rawEv *= headroomScale
         }
-        val highlights = if (light.highlightClipFraction >= 0.08f) -0.32f else if (light.meanLuma > 165f) -0.16f else 0f
-        val shadows = when {
-            light.subjectLumaDelta < -35f -> 0.28f
-            light.shadowClipFraction >= 0.12f -> 0.22f
-            else -> 0f
-        }
-        val contrast = if (light.lumaStd < 40f) 0.16f else 0f
-        val vibrance = if (light.meanSaturation in 0.14f..0.24f) 0.14f else 0f
-        val sharpen = if (light.sharpnessScore < 0.34f) 0.18f else 0.08f
+        val exposure = quantizeSlider(rawEv, deadzone = 0.03f)
 
-        val tweaks = buildList {
-            add(lookLabel)
-            if (highlights < -0.05f) add("Highlights ${(highlights * 100).roundToInt()}")
-            if (shadows > 0.05f) add("Shadows +${(shadows * 100).roundToInt()}")
-            if (abs(exposure) > 0.05f) add("EV ${if (exposure > 0) "+" else ""}${"%.1f".format(exposure)}")
-            if (contrast > 0.05f) add("Contrast +${(contrast * 100).roundToInt()}")
+        // 3. Continuous highlight recovery / lift based on clipping + 95th percentile headroom
+        val rawHighlights = when {
+            light.highlightClipFraction > 0.015f || p95 > 224f -> {
+                val clipPull = (light.highlightClipFraction * 1.9f).coerceIn(0f, 0.55f)
+                val peakPull = ((p95 - 220f) / 140f).coerceIn(0f, 0.25f)
+                -(clipPull + peakPull).coerceIn(0f, 0.65f)
+            }
+            p95 < 185f && exposure <= 0.15f -> {
+                ((185f - p95) / 180f).coerceIn(0f, 0.18f)
+            }
+            else -> 0f
         }
+        val highlights = quantizeSlider(rawHighlights, deadzone = 0.03f)
+
+        // 4. Continuous shadow lift (backlight + crushed shadow recovery) or subtle shadow anchoring
+        val backlitLift = if (light.subjectLumaDelta < -18f) {
+            ((-light.subjectLumaDelta - 18f) / 110f).coerceIn(0f, 0.42f)
+        } else {
+            0f
+        }
+        val crushLift = (light.shadowClipFraction * 1.4f + ((68f - p25) / 140f).coerceIn(0f, 0.22f))
+            .coerceIn(0f, 0.36f)
+        val rawShadows = if (backlitLift > 0.02f || crushLift > 0.02f) {
+            (backlitLift + crushLift).coerceIn(0f, 0.60f)
+        } else if (p25 > 118f && p05 > 45f) {
+            -((p25 - 118f) / 220f).coerceIn(0f, 0.18f)
+        } else {
+            0f
+        }
+        val shadows = quantizeSlider(rawShadows, deadzone = 0.03f)
+
+        // 5. Dynamic black & white point anchors from p05 and p95 percentiles
+        val rawWhites = when {
+            p95 < 218f -> ((226f - p95) / 190f).coerceIn(0f, 0.35f)
+            light.highlightClipFraction > 0.10f -> -((light.highlightClipFraction - 0.08f) * 0.9f).coerceIn(0f, 0.25f)
+            else -> 0f
+        }
+        val whites = quantizeSlider(rawWhites, deadzone = 0.03f)
+
+        val rawBlacks = when {
+            p05 > 26f -> -((p05 - 22f) / 160f).coerceIn(0f, 0.30f)
+            light.shadowClipFraction > 0.14f -> ((light.shadowClipFraction - 0.12f) * 0.85f).coerceIn(0f, 0.22f)
+            else -> 0f
+        }
+        val blacks = quantizeSlider(rawBlacks, deadzone = 0.03f)
+
+        // 6. Continuous contrast from tonal standard deviation (target ~54)
+        val contrast = quantizeSlider(((54f - light.lumaStd) / 85f).coerceIn(-0.22f, 0.35f), deadzone = 0.03f)
+
+        // 7. Gentle white-balance correction (preserves natural warmth/mood, neutralizes heavy casts)
+        val rawTemp = when {
+            light.warmthBias < -0.04f -> ((-light.warmthBias - 0.02f) * 1.15f).coerceIn(0f, 0.35f)
+            light.warmthBias > 0.14f -> -((light.warmthBias - 0.11f) * 0.95f).coerceIn(0f, 0.32f)
+            else -> 0f
+        }
+        val temperature = quantizeSlider(rawTemp, deadzone = 0.03f)
+
+        val rawTint = when {
+            light.tintBias > 0.025f -> ((light.tintBias - 0.02f) * 1.6f).coerceIn(0f, 0.22f)
+            light.tintBias < -0.025f -> ((light.tintBias + 0.02f) * 1.6f).coerceIn(-0.22f, 0f)
+            else -> 0f
+        }
+        val tint = quantizeSlider(rawTint, deadzone = 0.02f)
+
+        // 8. Vibrance & sharpness scaled continuously to the photo's actual color & micro-contrast
+        val rawVibrance = when {
+            light.meanSaturation < 0.08f -> 0f // keep monochrome clean
+            light.meanSaturation < 0.32f -> ((0.34f - light.meanSaturation) * 1.15f).coerceIn(0f, 0.32f)
+            light.meanSaturation > 0.56f -> -((light.meanSaturation - 0.54f) * 0.65f).coerceIn(0f, 0.18f)
+            else -> 0f
+        }
+        val vibrance = quantizeSlider(rawVibrance, deadzone = 0.03f)
+
+        val sharpen = quantizeSlider(((0.72f - light.sharpnessScore) * 0.36f).coerceIn(0.04f, 0.28f), deadzone = 0f)
+
+        // Dial LUT strength slightly back when heavy tonal recovery is already applied
+        val correctionMagnitude = abs(exposure) * 0.6f + abs(highlights) * 0.5f + abs(shadows) * 0.5f + abs(contrast) * 0.4f
+        val lookIntensity = quantizeSlider((0.84f - correctionMagnitude * 0.28f).coerceIn(0.55f, 0.85f), deadzone = 0f)
+
+        val rankedTweaks = buildList {
+            if (abs(exposure) >= 0.05f) add(abs(exposure) to "EV ${if (exposure > 0) "+" else ""}${"%.1f".format(exposure)}")
+            if (abs(highlights) >= 0.05f) add(abs(highlights) to "Highlights ${signedPct(highlights)}")
+            if (abs(shadows) >= 0.05f) add(abs(shadows) to "Shadows ${signedPct(shadows)}")
+            if (abs(contrast) >= 0.05f) add(abs(contrast) to "Contrast ${signedPct(contrast)}")
+            if (abs(temperature) >= 0.05f) add(abs(temperature) to "Temp ${signedPct(temperature)}")
+            if (abs(whites) >= 0.06f) add(abs(whites) * 0.8f to "Whites ${signedPct(whites)}")
+            if (abs(blacks) >= 0.06f) add(abs(blacks) * 0.8f to "Blacks ${signedPct(blacks)}")
+            if (abs(vibrance) >= 0.05f) add(abs(vibrance) * 0.8f to "Vibrance ${signedPct(vibrance)}")
+        }.sortedByDescending { it.first }.take(3).map { it.second }
+
+        val summary = (listOf(lookLabel) + rankedTweaks).joinToString(" · ")
         return AutoDevelopSuggestion(
             lookId = lookId,
             lookLabel = lookLabel,
+            lookIntensity = lookIntensity,
             exposure = exposure,
             contrast = contrast,
             highlights = highlights,
             shadows = shadows,
+            whites = whites,
+            blacks = blacks,
+            temperature = temperature,
+            tint = tint,
             vibrance = vibrance,
             sharpen = sharpen,
-            summary = tweaks.joinToString(" · ")
+            summary = summary
         )
+    }
+
+    private fun quantizeSlider(v: Float, deadzone: Float): Float {
+        if (abs(v) < deadzone) return 0f
+        return (v * 50f).roundToInt() / 50f
+    }
+
+    private fun signedPct(v: Float): String {
+        val pct = (v * 100f).roundToInt()
+        return if (pct > 0) "+$pct" else "$pct"
     }
 
     private fun computeConfidence(aes: NimaDistribution?, tech: NimaDistribution?): Float {

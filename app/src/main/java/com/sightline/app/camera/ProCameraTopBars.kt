@@ -143,12 +143,12 @@ internal fun ProCameraQuickControlsBar(
     captureAspect: CaptureAspect,
     showGuideLines: Boolean,
     activeRule: CompositionRule,
-    cropZoomEnabled: Boolean,
+    autoZoomEnabled: Boolean,
     timerSeconds: Int,
     onToggleRawDng: () -> Unit,
     onCycleAspect: () -> Unit,
     onCycleGrid: () -> Unit,
-    onToggleCropZoom: () -> Unit,
+    onToggleAutoZoom: () -> Unit,
     onCycleTimer: () -> Unit
 ) {
     Row(
@@ -201,11 +201,16 @@ internal fun ProCameraQuickControlsBar(
                 active = showGuideLines,
                 onClick = onCycleGrid
             )
-            if (!capabilities.hasOpticalTele && AutoZoomPolicy.maxCropRatio(capabilities.captureMegapixels) >= 1.5f) {
+            if (AutoZoomPolicy.canAutoZoom(
+                    stops = capabilities.zoomStops,
+                    captureMp = capabilities.mainCaptureMegapixels,
+                    maxZoomRatio = capabilities.mainMaxZoom
+                )
+            ) {
                 QuickInstrumentPill(
-                    text = "Crop",
-                    active = cropZoomEnabled,
-                    onClick = onToggleCropZoom
+                    text = "Auto Z",
+                    active = autoZoomEnabled,
+                    onClick = onToggleAutoZoom
                 )
             }
             QuickInstrumentPill(

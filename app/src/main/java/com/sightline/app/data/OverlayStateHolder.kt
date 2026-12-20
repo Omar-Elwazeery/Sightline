@@ -148,6 +148,11 @@ object OverlayStateHolder {
         _state.update { it.copy(showXPanMatte = enabled) }
     }
 
+    fun setAutoZoomEnabled(enabled: Boolean) {
+        prefs?.saveAutoZoomEnabled(enabled)
+        _state.update { it.copy(autoZoomEnabled = enabled) }
+    }
+
     fun setViewfinderBounds(bounds: ViewfinderBounds, persist: Boolean = true) {
         val clamped = bounds.clamped()
         if (persist) prefs?.saveViewfinderBounds(clamped)

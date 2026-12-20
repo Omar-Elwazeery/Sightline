@@ -18,6 +18,7 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.saveable.rememberSaveable
@@ -198,13 +199,15 @@ private fun SightlineRoot(
 
     val openEditor = editingRecipe
     if (openEditor != null) {
-        LabEditorScreen(
-            initialRecipe = openEditor,
-            onClose = { editingRecipe = null },
-            onSavedRecipe = {
-                recipes = recipeStore.listRecipes()
-            }
-        )
+        key(openEditor.id) {
+            LabEditorScreen(
+                initialRecipe = openEditor,
+                onClose = { editingRecipe = null },
+                onSavedRecipe = {
+                    recipes = recipeStore.listRecipes()
+                }
+            )
+        }
         return
     }
 

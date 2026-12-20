@@ -110,6 +110,10 @@ data class ProCameraCapabilities(
     val hasOpticalTele: Boolean = false,
     /** Largest JPEG output the bound camera gives apps (often binned, e.g. 12 MP on a 108 MP sensor). */
     val captureMegapixels: Float = 12f,
+    /** Largest JPEG output of the default 1× sensor (kept accurate even while on a standalone ultrawide lens). */
+    val mainCaptureMegapixels: Float = captureMegapixels,
+    /** Max zoom ratio of the default 1× sensor (kept accurate even while on a standalone ultrawide lens). */
+    val mainMaxZoom: Float = maxZoom,
     val activeStandaloneCameraId: String? = null,
     val evRange: IntRange = 0..0,
     val evStep: Float = 0.25f,
@@ -154,6 +158,8 @@ class ProCameraController(
     private var pendingPostBindZoom: Float? = null
     private var cachedUniversalStops: List<ZoomStop>? = null
     private var cachedBaseFocal35: Int = 24
+    private var cachedMainCaptureMp: Float = 12f
+    private var cachedMainMaxZoom: Float = 4f
     private var flashMode: Int = ImageCapture.FLASH_MODE_OFF
     // Vendor HDR extensions frequently break ImageAnalysis / custom GL surfaces on Samsung & OnePlus HALs.
     private var useHdrExtension: Boolean = false
@@ -773,6 +779,8 @@ class ProCameraController(
 
         val stops: List<ZoomStop>
         val baseFocal35: Int
+        val mainCaptureMp: Float
+        val mainMaxZoom: Float
         if (lensFacing == CameraSelector.LENS_FACING_BACK) {
             if (activeStandaloneCameraId == null) {
                 stops = OpticalZoomStops.computeUniversalStops(
@@ -784,14 +792,22 @@ class ProCameraController(
                 )
                 cachedUniversalStops = stops
                 cachedBaseFocal35 = activeFocal35
+                cachedMainCaptureMp = captureMp
+                cachedMainMaxZoom = maxZ
                 baseFocal35 = activeFocal35
+                mainCaptureMp = captureMp
+                mainMaxZoom = maxZ
             } else {
                 stops = cachedUniversalStops ?: OpticalZoomStops.computeStops(physicalFocals, minZ, maxZ)
                 baseFocal35 = cachedBaseFocal35
+                mainCaptureMp = cachedMainCaptureMp
+                mainMaxZoom = cachedMainMaxZoom
             }
         } else {
             stops = OpticalZoomStops.computeStops(physicalFocals, minZ, maxZ)
             baseFocal35 = activeFocal35
+            mainCaptureMp = captureMp
+            mainMaxZoom = maxZ
         }
 
         Log.i(
@@ -810,6 +826,8 @@ class ProCameraController(
             activeFocalMm = activeFocalMm,
             hasOpticalTele = lensFacing == CameraSelector.LENS_FACING_BACK && OpticalZoomStops.hasOpticalTele(stops),
             captureMegapixels = captureMp,
+            mainCaptureMegapixels = mainCaptureMp,
+            mainMaxZoom = mainMaxZoom,
             activeStandaloneCameraId = if (lensFacing == CameraSelector.LENS_FACING_BACK) activeStandaloneCameraId else null,
             evRange = evRange,
             evStep = evStep,

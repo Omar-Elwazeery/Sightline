@@ -43,6 +43,8 @@ internal fun QuickInstrumentPill(
     ) {
         Text(
             text = text,
+            maxLines = 1,
+            softWrap = false,
             style = SightlineTypography.monoMeta(
                 10.sp,
                 if (active) SightlineColors.FilmAmber else SightlineColors.WarmStone,

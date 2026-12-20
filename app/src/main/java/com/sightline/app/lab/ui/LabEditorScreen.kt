@@ -141,13 +141,14 @@ fun LabEditorScreen(
     var selectedGradeZone by remember { mutableIntStateOf(0) } // 0=Shadows, 1=Midtones, 2=Highlights
     var previewBoxSize by remember { mutableStateOf(IntSize(1, 1)) }
 
-    var previewBitmap by remember { mutableStateOf<Bitmap?>(null) }
-    var lookSwatches by remember { mutableStateOf<Map<FilmLookPreset, ImageBitmap>>(emptyMap()) }
-    var exifSummary by remember { mutableStateOf(ExifSummary()) }
-    var activeLut by remember { mutableStateOf(LutGenerator.generateIdentity()) }
-    var scoreReport by remember { mutableStateOf<PhotoScoreReport?>(null) }
-    var beforeScore by remember { mutableStateOf<Int?>(null) }
-    var showCritiqueSheet by remember { mutableStateOf(false) }
+    var previewBitmap by remember(initialRecipe.id) { mutableStateOf<Bitmap?>(null) }
+    var lookSwatches by remember(initialRecipe.id) { mutableStateOf<Map<FilmLookPreset, ImageBitmap>>(emptyMap()) }
+    var exifSummary by remember(initialRecipe.id) { mutableStateOf(ExifSummary()) }
+    var activeLut by remember(initialRecipe.id) { mutableStateOf(LutGenerator.generateIdentity()) }
+    var scoreReport by remember(initialRecipe.id) { mutableStateOf<PhotoScoreReport?>(null) }
+    var baseAutoDevelop by remember(initialRecipe.id) { mutableStateOf<AutoDevelopSuggestion?>(null) }
+    var beforeScore by remember(initialRecipe.id) { mutableStateOf<Int?>(null) }
+    var showCritiqueSheet by remember(initialRecipe.id) { mutableStateOf(false) }
 
     val renderer = remember(context) { GlLabRenderer(context) }
     var glViewRef by remember { mutableStateOf<GLSurfaceView?>(null) }
@@ -307,6 +308,7 @@ fun LabEditorScreen(
             evaluated to bScore
         }
         scoreReport = report
+        baseAutoDevelop = report.autoDevelop
         beforeScore = prevScore
     }
 
@@ -325,7 +327,8 @@ fun LabEditorScreen(
             if (thumb !== bmp) thumb.recycle()
             res
         }
-        scoreReport = updated
+        // Keep the original-frame Auto-Develop target so live post-edit re-scoring does not flatten Auto-Fix.
+        scoreReport = updated.copy(autoDevelop = baseAutoDevelop ?: updated.autoDevelop)
     }
 
     fun applyAutoDevelop(suggestion: AutoDevelopSuggestion) {
@@ -336,11 +339,15 @@ fun LabEditorScreen(
                 look = preset,
                 customLutPath = null,
                 adjustments = cur.copy(
-                    lookIntensity = 0.85f,
+                    lookIntensity = suggestion.lookIntensity,
                     exposure = suggestion.exposure,
                     contrast = suggestion.contrast,
                     highlights = suggestion.highlights,
                     shadows = suggestion.shadows,
+                    whites = suggestion.whites,
+                    blacks = suggestion.blacks,
+                    temperature = suggestion.temperature,
+                    tint = suggestion.tint,
                     vibrance = suggestion.vibrance,
                     sharpen = suggestion.sharpen
                 )
